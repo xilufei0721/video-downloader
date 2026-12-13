@@ -1,0 +1,1019 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AniCh 番剧下载</title>
+<link rel="stylesheet" href="/assets/app.css">
+</head>
+<body data-page-title="AniCh 番剧下载">
+
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="logo">
+      <svg viewBox="0 0 24 24"><path d="M12 3v12"/><path d="M6.5 10.5 12 16l5.5-5.5"/><path d="M4 20h16"/></svg>
+    </div>
+    <div class="brand">
+      <h1>视频下载器</h1>
+      <p>AniCh · 番剧下载</p>
+    </div>
+    <nav class="tabs">
+      <a class="tab" data-engine="bbdown" href="/bili"><span class="dotmark"></span>哔哩哔哩</a>
+      <a class="tab" data-engine="ytdlp" href="/general"><span class="dotmark"></span>通用视频站</a>
+      <a class="tab on" data-engine="anich" href="/anich"><span class="dotmark"></span>AniCh 番剧</a>
+    </nav>
+    <div class="topbar-spacer"></div>
+    <span class="tool-badge" id="toolBadge">AniCh <b>—</b></span>
+    <span class="status-dot" id="serverDot" title="界面服务运行中"></span>
+  </div>
+</header>
+
+<main>
+  <div class="banner" id="banner">
+    <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v5"/><path d="M12 16.5v.01"/></svg>
+    <div id="bannerText"></div>
+  </div>
+
+  <!-- 搜索番剧 -->
+  <section class="card input-card search-card">
+    <div class="card-head">
+      <h2>搜索番剧</h2>
+      <span class="hint">输入番剧名，支持中文 / 日文 / 英文</span>
+    </div>
+    <div class="search-row">
+      <input class="search-input" id="q" type="text" autocomplete="off" spellcheck="false" placeholder="例如：葬送的芙莉莲">
+      <button class="btn-primary btn-search" id="searchBtn" type="button">
+        <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>
+        <span id="searchBtnText">搜索</span>
+      </button>
+    </div>
+    <div class="search-status" id="searchStatus">输入番剧名开始搜索</div>
+    <div class="anime-grid" id="animeGrid">
+      <div class="empty-inline" id="animeEmpty" style="grid-column:1/-1">搜索后在这里挑选番剧，点卡片查看剧集</div>
+    </div>
+    <button class="btn-ghost" id="moreBtn" type="button" style="display:none;margin-top:12px">加载更多</button>
+  </section>
+
+  <!-- 番剧详情：剧集 + 线路 + 下载 -->
+  <section class="card detail-card hidden" id="detailCard" hidden style="scroll-margin-top:104px">
+    <div class="detail-head">
+      <div class="detail-cover" id="detailCover">
+        <img id="detailCoverImg" alt="" loading="lazy">
+      </div>
+      <div class="detail-info">
+        <h2 class="detail-title" id="detailTitle">—</h2>
+        <div class="detail-sub" id="detailSub">—</div>
+        <div class="detail-desc" id="detailDesc">—</div>
+      </div>
+      <button class="detail-close" id="detailClose" type="button" title="收起详情" aria-label="收起详情">
+        <svg viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+      </button>
+    </div>
+
+    <div class="section-head">
+      <h3>选择集数</h3>
+      <span class="count" id="epCount" title="已选 0 集">0</span>
+      <span class="spacer"></span>
+      <button type="button" id="selectAllBtn">全选</button>
+      <button type="button" id="clearSelBtn">清空</button>
+    </div>
+    <div class="ep-grid" id="epGrid"></div>
+
+    <div class="section-head">
+      <h3>线路</h3>
+      <span class="hint" id="lineHint">选中集数后显示可用线路</span>
+      <span class="spacer"></span>
+      <div class="chips" id="lineChips">
+        <button class="chip on" type="button" data-filter="all">全部</button>
+        <button class="chip" type="button" data-filter="file">MP4 直链</button>
+        <button class="chip" type="button" data-filter="hls">HLS</button>
+      </div>
+    </div>
+    <div class="line-list" id="lineList"></div>
+
+    <div class="actions">
+      <div class="dir-row" style="flex:1 1 280px;max-width:420px;min-width:0">
+        <input id="dir" readonly title="下载文件保存位置">
+        <button class="btn-ghost" id="chooseDir" type="button">
+          <svg viewBox="0 0 24 24"><path d="M3 7.5A1.5 1.5 0 0 1 4.5 6H9l2 2.5h8.5A1.5 1.5 0 0 1 21 10v7.5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"/></svg>
+          选择
+        </button>
+      </div>
+      <span class="picked-bar" id="pickedBar">未选剧集</span>
+      <span class="spacer"></span>
+      <button class="btn-primary" id="dlBtn" type="button" disabled>
+        <svg viewBox="0 0 24 24"><path d="M12 3v12"/><path d="M6.5 10.5 12 16l5.5-5.5"/><path d="M4 20h16"/></svg>
+        <span id="dlBtnText">请先选择集数</span>
+      </button>
+    </div>
+  </section>
+
+  <!-- 下载任务（由公共脚本 app.js 渲染） -->
+  <section class="tasks-section">
+    <div class="tasks-head">
+      <h2>下载任务</h2>
+      <span class="count" id="taskCount">0</span>
+      <span class="spacer"></span>
+      <button id="openFolderBtn">打开下载文件夹</button>
+      <button id="clearDoneBtn" disabled>清空已完成</button>
+    </div>
+    <div id="taskList" class="task-list"></div>
+    <div class="empty-state" id="emptyState">
+      <div class="icon">
+        <svg viewBox="0 0 24 24"><path d="M12 3v12"/><path d="M6.5 10.5 12 16l5.5-5.5"/><path d="M4 20h16"/></svg>
+      </div>
+      <div class="empty-title">还没有下载任务</div>
+      <div class="empty-desc">搜索番剧、选好集数，点「下载」开始</div>
+    </div>
+  </section>
+</main>
+
+<div class="toast-wrap" id="toastWrap"></div>
+
+<script src="/assets/app.js"></script>
+<script>
+(function () {
+  "use strict";
+
+  // ============================================================
+  // AniCh 番剧页：搜索番剧 → 选剧集 → 选线路 → 加入下载
+  // 任务列表和「选择目录」交给公共脚本 app.js（VD.init）处理
+  // ============================================================
+  const { $, $$ } = VD;
+
+  // 封面没有图片时的渐变占位（只在确实没有图时用，不写进样式表）
+  const IMG_PLACEHOLDER = "linear-gradient(135deg,#eef3f9,#dbe5ef)";
+
+  // ---------- 页面状态 ----------
+  const ui = {
+    results: [],          // 搜索结果（追加后的完整列表）
+    skip: 0,              // 已拿到的条数（分页用）
+    hasMore: false,
+    searching: false,
+
+    activeId: null,       // 当前番剧 id
+    detail: null,         // 当前番剧对象
+    episodes: [],         // 当前番剧的剧集
+    currentEp: null,      // 当前查看的集数（线路面板对应哪一集）
+    selected: new Set(),  // 已勾选的集数
+
+    lines: [],            // 当前集的可选线路
+    linesForEp: null,     // 线路缓存对应的集数
+    pickedLine: null,     // 手动选中的线路对象
+    lineLoading: false,
+    filter: "all",        // 线路筛选：all / file / hls
+    showAllLines: false,  // 线路超过 8 条时是否已展开
+
+    downloading: false,   // 正在提交下载请求
+  };
+
+  // ---------- 通用小工具 ----------
+  function el(tag, cls, text) {
+    const node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text !== undefined && text !== null) node.textContent = String(text);
+    return node;
+  }
+
+  // 数字容错：null / undefined / "" 都当缺失，返回 null
+  function num(v) {
+    if (v === null || v === undefined || v === "") return null;
+    const n = Number(v);
+    return Number.isFinite(n) ? n : null;
+  }
+
+  function str(v) {
+    return v === null || v === undefined ? "" : String(v).trim();
+  }
+
+  function isHttp(url) {
+    return /^https?:\/\//i.test(str(url));
+  }
+
+  function hostOf(url) {
+    const s = str(url);
+    if (!s) return "";
+    try {
+      return new URL(s, location.href).host || "";
+    } catch (e) {
+      return "";
+    }
+  }
+
+  function loadingRow(msg, inGrid) {
+    const row = el("div", "loading-row");
+    row.appendChild(el("span", "spinner"));
+    row.appendChild(el("span", "", msg || "加载中…"));
+    if (inGrid) row.style.gridColumn = "1 / -1";
+    return row;
+  }
+
+  function emptyInline(msg, inGrid) {
+    const box = el("div", "empty-inline", msg || "");
+    if (inGrid) box.style.gridColumn = "1 / -1";
+    return box;
+  }
+
+  // 番剧卡片摘要：已更新 28 集 · 完结
+  function seriesSummary(item) {
+    const ep = num(item.episode);
+    const total = num(item.episodesTotal);
+    const st = str(item.status);
+    const parts = [];
+    if (ep && ep > 0) parts.push("已更新 " + ep + " 集");
+    else if (total && total > 0) parts.push("共 " + total + " 集");
+    if (st === "finale") parts.push("完结");
+    else if (st === "airing") parts.push("连载中");
+    return parts.length ? parts.join(" · ") : "—";
+  }
+
+  // 详情页副标题：拆成多项，交给 .detail-sub 用 span + gap 排版
+  function seriesParts(item) {
+    const ep = num(item.episode);
+    const total = num(item.episodesTotal);
+    const st = str(item.status);
+    const parts = [];
+    if (ep && ep > 0) parts.push("已更新 " + ep + " 集");
+    else if (total && total > 0) parts.push("共 " + total + " 集");
+    if (total && total > 0 && ep && ep > 0 && total !== ep) parts.push("共 " + total + " 集");
+    if (st === "finale") parts.push("完结");
+    else if (st === "airing") parts.push("连载中");
+    const date = str(item.date);
+    if (date) parts.push(date);
+    return parts;
+  }
+
+  // ============================================================
+  // 搜索
+  // ============================================================
+  function animeCard(item) {
+    const id = num(item.id);
+    const title = str(item.title) || "未命名番剧";
+    const card = el("article", "anime-card");
+    if (id !== null) card.dataset.id = String(id);
+    card.tabIndex = 0;
+    card.setAttribute("role", "button");
+    card.setAttribute("aria-label", title);
+    if (str(item.tagline)) card.title = str(item.tagline);
+
+    // 封面：直接加载接口给的图片地址，没有图片就用渐变占位
+    const cover = el("div", "anime-cover");
+    if (isHttp(item.image)) {
+      const img = document.createElement("img");
+      img.alt = title;
+      img.loading = "lazy";
+      img.src = str(item.image);
+      img.addEventListener("error", function () {
+        img.remove();
+        cover.style.background = IMG_PLACEHOLDER;
+      });
+      cover.appendChild(img);
+    } else {
+      cover.style.background = IMG_PLACEHOLDER;
+    }
+    const ep = num(item.episode);
+    if (ep && ep > 0) cover.appendChild(el("span", "anime-badge", ep + " 集"));
+    card.appendChild(cover);
+
+    const titleEl = el("div", "anime-title", title);
+    titleEl.title = title;
+
+    const info = el("div", "anime-info");
+    info.appendChild(titleEl);
+    info.appendChild(el("div", "anime-sub", seriesSummary(item)));
+    const date = str(item.date);
+    if (date) info.appendChild(el("div", "anime-meta", date));
+    card.appendChild(info);
+
+    if (id !== null && ui.activeId !== null && String(id) === String(ui.activeId)) {
+      card.classList.add("is-active");
+    }
+    card.addEventListener("click", function () { openAnime(item, card); });
+    card.addEventListener("keydown", function (e) {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        openAnime(item, card);
+      }
+    });
+    return card;
+  }
+
+  function renderAnime(items, append) {
+    const grid = $("#animeGrid");
+    if (!grid) return;
+    const list = (items || []).filter(function (it) { return it && typeof it === "object"; });
+    if (!append) grid.innerHTML = "";
+    if (!list.length) {
+      if (!append) grid.appendChild(emptyInline("没有找到相关番剧，换个关键词试试", true));
+      return;
+    }
+    const frag = document.createDocumentFragment();
+    list.forEach(function (it) { frag.appendChild(animeCard(it)); });
+    grid.appendChild(frag);
+  }
+
+  function setSearchBusy(busy, more) {
+    const btn = $("#searchBtn");
+    const label = $("#searchBtnText");
+    if (btn) btn.disabled = !!busy;
+    if (label) label.textContent = busy ? (more ? "加载中…" : "搜索中…") : "搜索";
+  }
+
+  function setSearchStatus(msg, isErr) {
+    const box = $("#searchStatus");
+    if (!box) return;
+    box.textContent = msg || "";
+    box.classList.toggle("err", !!isErr);
+  }
+
+  function updateMoreBtn() {
+    const btn = $("#moreBtn");
+    if (!btn) return;
+    const show = !!ui.hasMore && ui.results.length > 0 && !ui.searching;
+    btn.style.display = show ? "inline-flex" : "none";
+  }
+
+  async function search(more) {
+    if (ui.searching) return;
+    const qEl = $("#q");
+    const kw = more ? (ui.kw || "") : (qEl ? qEl.value.trim() : "");
+    if (!kw) {
+      VD.toast("请先输入番剧名", "err");
+      if (qEl) qEl.focus();
+      return;
+    }
+    if (more && !ui.hasMore) return;
+    if (!more) {
+      ui.kw = kw;
+      ui.skip = 0;
+      ui.results = [];
+    }
+
+    ui.searching = true;
+    setSearchBusy(true, more);
+    setSearchStatus(more ? "正在加载更多…" : "正在搜索…");
+    updateMoreBtn();
+
+    try {
+      const url = "/api/anich/search?q=" + encodeURIComponent(kw) + "&skip=" + ui.skip;
+      const r = await VD.api(url);
+      if (!r || r.ok !== true) {
+        const msg = (r && r.error) || "搜索失败，稍后再试";
+        setSearchStatus(msg, true);
+        VD.toast(msg, "err");
+        return;
+      }
+      const items = Array.isArray(r.items) ? r.items : [];
+      ui.hasMore = r.hasMore === true;
+      if (more) {
+        ui.results = ui.results.concat(items);
+        renderAnime(items, true);
+        if (!items.length) {
+          ui.hasMore = false;
+          setSearchStatus("没有更多番剧了");
+        } else {
+          setSearchStatus("已加载 " + ui.results.length + " 部番剧" + (ui.hasMore ? "，可以继续加载" : ""));
+        }
+      } else {
+        ui.results = items;
+        renderAnime(items, false);
+        if (!items.length) {
+          setSearchStatus("没有找到「" + kw + "」，换个关键词试试");
+        } else {
+          setSearchStatus("找到 " + ui.results.length + " 部番剧" + (ui.hasMore ? "，可以继续加载" : ""));
+        }
+      }
+      ui.skip = ui.results.length;
+    } catch (e) {
+      const msg = "搜索失败：" + (e && e.message ? e.message : "网络异常");
+      setSearchStatus(msg, true);
+      VD.toast(msg, "err");
+    } finally {
+      ui.searching = false;
+      setSearchBusy(false, more);
+      updateMoreBtn();
+    }
+  }
+
+  // ============================================================
+  // 番剧详情 + 剧集
+  // ============================================================
+  function showDetail(on) {
+    const card = $("#detailCard");
+    if (!card) return;
+    card.classList.toggle("hidden", !on);
+    card.hidden = !on;
+  }
+
+  function renderDetailHead(item) {
+    const title = str(item.title) || "未命名番剧";
+    const titleEl = $("#detailTitle");
+    const subEl = $("#detailSub");
+    const descEl = $("#detailDesc");
+    if (titleEl) titleEl.textContent = title;
+    if (subEl) {
+      subEl.textContent = "";
+      const parts = seriesParts(item);
+      if (!parts.length) subEl.textContent = "—";
+      else parts.forEach(function (p) { subEl.appendChild(el("span", "", p)); });
+    }
+    if (descEl) descEl.textContent = str(item.tagline) || "暂无简介";
+
+    const cover = $("#detailCover");
+    const img = $("#detailCoverImg");
+    if (!cover || !img) return;
+    if (isHttp(item.image)) {
+      img.style.display = "";
+      img.alt = title;
+      img.src = str(item.image);
+      cover.style.background = "";
+      img.onerror = function () {
+        img.style.display = "none";
+        cover.style.background = IMG_PLACEHOLDER;
+      };
+    } else {
+      img.removeAttribute("src");
+      img.style.display = "none";
+      cover.style.background = IMG_PLACEHOLDER;
+    }
+  }
+
+  async function loadEpisodes(id) {
+    const grid = $("#epGrid");
+    if (!grid) return;
+    grid.innerHTML = "";
+    grid.appendChild(loadingRow("正在加载剧集…", true));
+    updateEpCount();
+    try {
+      const r = await VD.api("/api/anich/episodes?id=" + encodeURIComponent(id));
+      // 请求期间用户可能已经切到别的番剧，旧结果直接丢掉
+      if (ui.activeId !== id) return;
+      if (!r || r.ok !== true) {
+        grid.innerHTML = "";
+        grid.appendChild(emptyInline("剧集加载失败：" + ((r && r.error) || "请稍后重试"), true));
+        VD.toast((r && r.error) || "剧集加载失败，请稍后重试", "err");
+        return;
+      }
+      const items = Array.isArray(r.items) ? r.items.slice() : [];
+      // 接口已按 sort 升序，这里再排一次兜底
+      items.sort(function (a, b) { return (num(a.sort) || 0) - (num(b.sort) || 0); });
+      ui.episodes = items;
+      renderEpisodes();
+    } catch (e) {
+      if (ui.activeId !== id) return;
+      grid.innerHTML = "";
+      grid.appendChild(emptyInline("剧集加载失败：网络异常", true));
+      VD.toast("剧集加载失败：" + (e && e.message ? e.message : "网络异常"), "err");
+    }
+  }
+
+  function renderEpisodes() {
+    const grid = $("#epGrid");
+    if (!grid) return;
+    grid.innerHTML = "";
+    if (!ui.episodes.length) {
+      grid.appendChild(emptyInline("没有找到这部剧的剧集信息", true));
+      refreshSelectionUI();
+      return;
+    }
+    const frag = document.createDocumentFragment();
+    ui.episodes.forEach(function (epi) {
+      const sort = num(epi.sort);
+      if (sort === null) return;
+      const btn = el("button", "ep-btn", String(sort));
+      btn.type = "button";
+      btn.dataset.sort = String(sort);
+      const title = str(epi.title);
+      btn.title = "第" + sort + "集" + (title ? " " + title : "");
+      if (ui.selected.has(sort)) btn.classList.add("on");
+      btn.addEventListener("click", function () { onEpClick(sort); });
+      frag.appendChild(btn);
+    });
+    grid.appendChild(frag);
+    refreshSelectionUI();
+  }
+
+  function onEpClick(sort) {
+    if (ui.selected.has(sort)) ui.selected.delete(sort);
+    else ui.selected.add(sort);
+    // 点过的这一集同时作为「当前查看集」，线路面板跟着它走
+    ui.currentEp = sort;
+    $$("#epGrid .ep-btn").forEach(function (btn) {
+      const v = num(btn.dataset.sort);
+      btn.classList.toggle("on", v !== null && ui.selected.has(v));
+    });
+    refreshSelectionUI();
+    loadLines(ui.activeId, sort);
+  }
+
+  function selectAllEpisodes() {
+    if (!ui.episodes.length) {
+      VD.toast("还没有加载到剧集", "err");
+      return;
+    }
+    ui.episodes.forEach(function (epi) {
+      const s = num(epi.sort);
+      if (s !== null) ui.selected.add(s);
+    });
+    $$("#epGrid .ep-btn").forEach(function (btn) { btn.classList.add("on"); });
+    refreshSelectionUI();
+  }
+
+  function clearSelection() {
+    ui.selected.clear();
+    $$("#epGrid .ep-btn").forEach(function (btn) { btn.classList.remove("on"); });
+    refreshSelectionUI();
+  }
+
+  function updateEpCount() {
+    const count = $("#epCount");
+    if (!count) return;
+    count.textContent = String(ui.selected.size);
+    count.title = "已选 " + ui.selected.size + " 集 / 共 " + ui.episodes.length + " 集";
+  }
+
+  function refreshSelectionUI() {
+    updateEpCount();
+    updatePickedBar();
+    updateDlBtn();
+  }
+
+  // ============================================================
+  // 线路
+  // ============================================================
+  // 按后端 score 从高到低排序（分数高 = 更可能真能下），同分保持后端原顺序
+  function sortedLines() {
+    const list = ui.lines.slice();
+    list.sort(function (a, b) {
+      const sa = num(a.score);
+      const sb = num(b.score);
+      if (sa === null && sb === null) return 0;
+      if (sa === null) return 1;
+      if (sb === null) return -1;
+      return sb - sa;
+    });
+    return list;
+  }
+
+  // 默认选中后端推荐的线路（recommended 是线路的 index），没有就选分数最高的
+  function pickRecommended(recommended) {
+    const sorted = sortedLines();
+    const rec = num(recommended);
+    if (rec !== null) {
+      const hit = sorted.find(function (line) { return num(line.index) === rec; });
+      if (hit) return hit;
+    }
+    return sorted.length ? sorted[0] : null;
+  }
+
+  function matchFilter(line) {
+    if (ui.filter === "all") return true;
+    const kind = str(line.kind).toLowerCase();
+    return ui.filter === kind;
+  }
+
+  function updateLineHint() {
+    const hint = $("#lineHint");
+    if (!hint) return;
+    if (ui.lineLoading) {
+      hint.textContent = ui.currentEp !== null
+        ? "正在获取第 " + ui.currentEp + " 集线路…"
+        : "正在获取线路…";
+      return;
+    }
+    if (ui.currentEp === null) {
+      hint.textContent = "选中集数后显示可用线路";
+      return;
+    }
+    if (!ui.lines.length) {
+      hint.textContent = "第 " + ui.currentEp + " 集没有可用线路";
+      return;
+    }
+    const shown = ui.lines.filter(matchFilter);
+    hint.textContent = "第 " + ui.currentEp + " 集 · " + shown.length + " 条线路" +
+      (shown.length !== ui.lines.length ? "（共 " + ui.lines.length + " 条）" : "");
+  }
+
+  function syncChips() {
+    $$("#lineChips .chip").forEach(function (chip) {
+      const f = chip.dataset.filter || "all";
+      chip.classList.toggle("on", f === ui.filter);
+    });
+  }
+
+  function lineRow(line, i) {
+    const row = el("div", "line-row");
+    row.tabIndex = 0;
+    row.setAttribute("role", "button");
+    row.title = str(line.caption) || "线路";
+
+    const quality = str(line.quality);
+    const lineIndex = num(line.index);
+    // 序号只用于兜底显示；下载回传始终用后端给的 line.index
+    const no = lineIndex !== null ? lineIndex : (i + 1);
+    const kind = str(line.kind).toLowerCase();
+    let badgeCls = "line-badge";
+    if (!quality) badgeCls += " none";
+    else if (kind === "hls") badgeCls += " hls";
+    row.appendChild(el("span", badgeCls, quality || "#" + no));
+    row.appendChild(el("span", "line-caption", str(line.caption) || "线路 " + no));
+    row.appendChild(el("span", "line-host", hostOf(line.url) || "—"));
+
+    const kindText = kind === "file" ? "MP4" : (kind === "hls" ? "HLS" : "线路");
+    // kind 标签复用样式表里已有的 .tag.engine（灰色小标签）
+    row.appendChild(el("span", "tag engine", kindText));
+
+    if (ui.pickedLine === line) row.classList.add("on");
+
+    const pick = function () {
+      ui.pickedLine = line;
+      $$("#lineList .line-row").forEach(function (r) { r.classList.remove("on"); });
+      row.classList.add("on");
+      updatePickedBar();
+    };
+    row.addEventListener("click", pick);
+    row.addEventListener("keydown", function (e) {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        pick();
+      }
+    });
+    return row;
+  }
+
+  function renderLines() {
+    const list = $("#lineList");
+    if (!list) return;
+    list.innerHTML = "";
+
+    if (!ui.lines.length) {
+      list.appendChild(emptyInline("这一集没有可用线路，换一集试试"));
+      updateLineHint();
+      return;
+    }
+
+    const filtered = sortedLines().filter(matchFilter);
+    if (!filtered.length) {
+      list.appendChild(emptyInline("没有符合当前筛选的线路，换成「全部」看看"));
+      updateLineHint();
+      return;
+    }
+
+    // 超过 8 条时先只显示前 8 条，避免线路面板太长
+    const expand = ui.showAllLines || filtered.length <= 8;
+    const shown = expand ? filtered : filtered.slice(0, 8);
+    const frag = document.createDocumentFragment();
+    shown.forEach(function (line, i) { frag.appendChild(lineRow(line, i)); });
+    list.appendChild(frag);
+
+    if (!expand) {
+      const btn = el("button", "btn-ghost", "显示全部 " + filtered.length + " 条");
+      btn.type = "button";
+      btn.style.alignSelf = "flex-start";
+      btn.style.marginTop = "2px";
+      btn.addEventListener("click", function () {
+        ui.showAllLines = true;
+        renderLines();
+      });
+      list.appendChild(btn);
+    }
+    updateLineHint();
+  }
+
+  async function loadLines(id, ep) {
+    if (id === null || ep === null) return;
+    // 同一集已经拿过线路，直接用缓存，不重复请求
+    if (ui.linesForEp === ep) {
+      renderLines();
+      return;
+    }
+    const list = $("#lineList");
+    if (!list) return;
+
+    ui.lineLoading = true;
+    ui.currentEp = ep;
+    ui.lines = [];
+    ui.linesForEp = null;
+    ui.pickedLine = null;
+    ui.showAllLines = false;
+    list.innerHTML = "";
+    list.appendChild(loadingRow("正在获取线路…"));
+    updateLineHint();
+
+    try {
+      const r = await VD.api("/api/anich/lines?id=" + encodeURIComponent(id) + "&ep=" + encodeURIComponent(ep));
+      // 请求期间用户可能切换了集数 / 关掉了详情，旧结果直接丢掉
+      if (ui.activeId !== id || ui.currentEp !== ep) return;
+      if (!r || r.ok !== true) {
+        list.innerHTML = "";
+        list.appendChild(emptyInline("线路获取失败：" + ((r && r.error) || "点集数可重试")));
+        updateLineHint();
+        return;
+      }
+      ui.lines = Array.isArray(r.lines) ? r.lines : [];
+      ui.linesForEp = ui.lines.length ? ep : null;
+      // 默认选中后端推荐的线路；没有推荐字段就选 score 最高的那条
+      ui.pickedLine = pickRecommended(r.recommended);
+      renderLines();
+    } catch (e) {
+      if (ui.activeId !== id || ui.currentEp !== ep) return;
+      list.innerHTML = "";
+      list.appendChild(emptyInline("线路获取失败：网络异常，点集数可重试"));
+      updateLineHint();
+      VD.toast("线路获取失败：" + (e && e.message ? e.message : "网络异常"), "err");
+    } finally {
+      // 快速切换集数时，旧请求别把新请求的加载状态提前关掉
+      if (ui.activeId === id && ui.currentEp === ep) {
+        ui.lineLoading = false;
+        // 加载期间 renderLines 用的是「加载中」文案，这里补一次刷新
+        updateLineHint();
+      }
+    }
+  }
+
+  // ============================================================
+  // 已选信息 / 下载
+  // ============================================================
+  function updatePickedBar() {
+    const bar = $("#pickedBar");
+    if (!bar) return;
+    if (!ui.selected.size) {
+      bar.textContent = "未选剧集";
+      return;
+    }
+    bar.textContent = "";
+    bar.appendChild(document.createTextNode("已选 "));
+    const b = document.createElement("b");
+    b.textContent = String(ui.selected.size);
+    bar.appendChild(b);
+    bar.appendChild(document.createTextNode(" 集"));
+    if (ui.pickedLine && ui.currentEp !== null && ui.selected.has(ui.currentEp)) {
+      const kind = str(ui.pickedLine.kind).toLowerCase();
+      const label = str(ui.pickedLine.quality) || (kind === "file" ? "MP4" : (kind === "hls" ? "HLS" : "所选"));
+      bar.appendChild(document.createTextNode(" · 第 " + ui.currentEp + " 集用 " + label + " 线路"));
+    }
+  }
+
+  function updateDlBtn() {
+    const btn = $("#dlBtn");
+    const label = $("#dlBtnText");
+    if (!btn || !label) return;
+    const n = ui.selected.size;
+    btn.disabled = ui.downloading || n === 0;
+    if (ui.downloading) {
+      label.textContent = "正在加入…";
+    } else if (n === 0) {
+      label.textContent = "请先选择集数";
+    } else if (n === 1) {
+      label.textContent = "下载第 " + Array.from(ui.selected)[0] + " 集";
+    } else {
+      label.textContent = "下载 " + n + " 集";
+    }
+  }
+
+  // 打开某部番剧：清空旧的选集/线路，加载剧集
+  async function openAnime(item, cardEl) {
+    const id = num(item.id);
+    if (id === null) {
+      VD.toast("这部番剧缺少 ID，无法加载剧集", "err");
+      return;
+    }
+    $$("#animeGrid .anime-card").forEach(function (c) { c.classList.remove("is-active"); });
+    if (cardEl) cardEl.classList.add("is-active");
+
+    ui.activeId = id;
+    ui.detail = item;
+    ui.episodes = [];
+    ui.currentEp = null;
+    ui.selected.clear();
+    ui.lines = [];
+    ui.linesForEp = null;
+    ui.pickedLine = null;
+    ui.filter = "all";
+    ui.showAllLines = false;
+    ui.lineLoading = false;
+
+    syncChips();
+    renderDetailHead(item);
+    showDetail(true);
+    refreshSelectionUI();
+    updateLineHint();
+    const lineList = $("#lineList");
+    if (lineList) lineList.innerHTML = "";
+
+    const card = $("#detailCard");
+    if (card && typeof card.scrollIntoView === "function") {
+      // 滚到详情卡顶部，scroll-margin-top 会避开固定顶栏
+      card.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+    await loadEpisodes(id);
+  }
+
+  function closeDetail() {
+    showDetail(false);
+    ui.activeId = null;
+    ui.detail = null;
+    ui.episodes = [];
+    ui.currentEp = null;
+    ui.selected.clear();
+    ui.lines = [];
+    ui.linesForEp = null;
+    ui.pickedLine = null;
+    ui.filter = "all";
+    ui.showAllLines = false;
+    ui.lineLoading = false;
+    syncChips();
+    $$("#animeGrid .anime-card").forEach(function (c) { c.classList.remove("is-active"); });
+    const epGrid = $("#epGrid");
+    if (epGrid) epGrid.innerHTML = "";
+    const lineList = $("#lineList");
+    if (lineList) lineList.innerHTML = "";
+    updateLineHint();
+    refreshSelectionUI();
+  }
+
+  async function download() {
+    if (ui.downloading) return;
+    if (ui.activeId === null || !ui.detail) {
+      VD.toast("请先选择要下载的番剧", "err");
+      return;
+    }
+    if (!ui.selected.size) {
+      VD.toast("请先选择要下载的集数", "err");
+      return;
+    }
+    const dirEl = $("#dir");
+    const dir = dirEl ? dirEl.value.trim() : "";
+    if (!dir) {
+      VD.toast("请先选择保存目录", "err");
+      return;
+    }
+
+    const eps = ui.episodes.filter(function (epi) {
+      const s = num(epi.sort);
+      return s !== null && ui.selected.has(s);
+    }).sort(function (a, b) {
+      return (num(a.sort) || 0) - (num(b.sort) || 0);
+    });
+    if (!eps.length) {
+      VD.toast("没有可下载的剧集", "err");
+      return;
+    }
+
+    // 当前查看集如果手动选过线路就带上具体地址，其余集让后端自动挑最佳线路
+    const picks = eps.map(function (epi) {
+      const sort = num(epi.sort);
+      const pick = {
+        episode: sort,
+        epTitle: str(epi.title),
+        url: "",
+        caption: "",
+        kind: "",
+      };
+      if (ui.currentEp === sort && ui.pickedLine) {
+        pick.url = str(ui.pickedLine.url);
+        pick.caption = str(ui.pickedLine.caption);
+        pick.kind = str(ui.pickedLine.kind);
+        // 线路 index 必须用后端原始 line.index，不能用显示顺序/数组下标
+        const lineIndex = num(ui.pickedLine.index);
+        if (lineIndex !== null) pick.index = lineIndex;
+      }
+      return pick;
+    });
+
+    ui.downloading = true;
+    updateDlBtn();
+    try {
+      const r = await VD.api("/api/anich/start", {
+        id: ui.activeId,
+        title: str(ui.detail.title),
+        dir: dir,
+        picks: picks,
+      });
+      if (!r || r.ok !== true) {
+        VD.toast((r && r.error) || "加入下载失败，请稍后再试", "err");
+        return;
+      }
+      const count = num(r.count) || picks.length;
+      VD.toast("已加入 " + count + " 个下载任务", "ok");
+      ui.selected.clear();
+      $$("#epGrid .ep-btn").forEach(function (btn) { btn.classList.remove("on"); });
+      refreshSelectionUI();
+      // 滚到任务区，让用户看到新任务
+      const list = $("#taskList");
+      if (list && typeof list.scrollIntoView === "function") {
+        list.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
+    } catch (e) {
+      VD.toast("请求失败：" + (e && e.message ? e.message : "网络异常"), "err");
+    } finally {
+      ui.downloading = false;
+      updateDlBtn();
+    }
+  }
+
+  // ============================================================
+  // 公共状态轮询（app.js 每 800ms 回调一次）
+  // ============================================================
+  function applyAnichState(s) {
+    const badge = $("#toolBadge");
+    const tools = (s && s.tools) ? s.tools : null;
+    const anich = tools ? tools.anich : null;
+
+    if (badge) {
+      // 后端探测中时 ok 是 null，别急着显示「连接失败」
+      let label;
+      if (!anich) label = "—";
+      else if (anich.ok === false) label = "连接失败";
+      else if (anich.ok === true) label = str(anich.version) || "已就绪";
+      else label = "检测中";
+      badge.textContent = "";
+      badge.appendChild(document.createTextNode("AniCh "));
+      const b = document.createElement("b");
+      b.textContent = label;
+      badge.appendChild(b);
+      badge.title = (anich && anich.api) ? "接口：" + str(anich.api) : "";
+    }
+
+    const banner = $("#banner");
+    const bannerText = $("#bannerText");
+    if (!banner || !bannerText) return;
+    if (anich && anich.ok === false) {
+      bannerText.textContent = "AniCh 接口暂时连不上，搜索可能失败，稍后再试";
+      banner.classList.add("show");
+    } else {
+      banner.classList.remove("show");
+    }
+  }
+
+  // ============================================================
+  // 事件绑定 + 启动
+  // ============================================================
+  const searchBtn = $("#searchBtn");
+  if (searchBtn) searchBtn.addEventListener("click", function () { search(false); });
+
+  const qEl = $("#q");
+  if (qEl) {
+    qEl.addEventListener("keydown", function (e) {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        search(false);
+      }
+    });
+  }
+
+  const moreBtn = $("#moreBtn");
+  if (moreBtn) moreBtn.addEventListener("click", function () { search(true); });
+
+  const detailCloseBtn = $("#detailClose");
+  if (detailCloseBtn) detailCloseBtn.addEventListener("click", closeDetail);
+
+  const selectAllBtn = $("#selectAllBtn");
+  if (selectAllBtn) selectAllBtn.addEventListener("click", selectAllEpisodes);
+
+  const clearSelBtn = $("#clearSelBtn");
+  if (clearSelBtn) clearSelBtn.addEventListener("click", clearSelection);
+
+  const dlBtn = $("#dlBtn");
+  if (dlBtn) dlBtn.addEventListener("click", download);
+
+  // 线路筛选（纯前端过滤）
+  $$("#lineChips .chip").forEach(function (chip) {
+    chip.addEventListener("click", function () {
+      const f = chip.dataset.filter || "all";
+      if (ui.filter === f) return;
+      ui.filter = f;
+      ui.showAllLines = false;
+      syncChips();
+      // 被筛掉的线路不再是有效选择，自动挑当前可见的第一条
+      if (ui.lines.length) {
+        const visible = sortedLines().filter(matchFilter);
+        if (ui.pickedLine && visible.indexOf(ui.pickedLine) === -1) {
+          ui.pickedLine = visible.length ? visible[0] : null;
+        }
+      }
+      renderLines();
+      updatePickedBar();
+    });
+  });
+
+  // 初始界面状态
+  syncChips();
+  showDetail(false);
+  refreshSelectionUI();
+
+  VD.init({
+    engine: "anich",
+    onState: function (s) {
+      // 这里出错会让公共轮询误以为服务断开，包一层保证不影响任务列表刷新
+      try {
+        applyAnichState(s);
+      } catch (e) {
+        /* 忽略，状态展示失败不影响页面 */
+      }
+    },
+  });
+})();
+</script>
+</body>
+</html>

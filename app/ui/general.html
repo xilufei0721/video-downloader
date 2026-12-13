@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>通用视频站下载</title>
+<link rel="stylesheet" href="/assets/app.css">
+</head>
+<body data-page-title="通用视频站下载">
+
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="logo">
+      <svg viewBox="0 0 24 24"><path d="M12 3v12"/><path d="M6.5 10.5 12 16l5.5-5.5"/><path d="M4 20h16"/></svg>
+    </div>
+    <div class="brand">
+      <h1>视频下载器</h1>
+      <p>yt-dlp · 通用视频站</p>
+    </div>
+    <nav class="tabs">
+      <a class="tab" data-engine="bbdown" href="/bili"><span class="dotmark"></span>哔哩哔哩</a>
+      <a class="tab on" data-engine="ytdlp" href="/general"><span class="dotmark"></span>通用视频站</a>
+      <a class="tab" data-engine="anich" href="/anich"><span class="dotmark"></span>AniCh 番剧</a>
+    </nav>
+    <div class="topbar-spacer"></div>
+    <span class="tool-badge" id="toolBadge">yt-dlp <b>—</b></span>
+    <span class="status-dot" id="serverDot" title="界面服务运行中"></span>
+  </div>
+</header>
+
+<main>
+  <div class="banner" id="banner">
+    <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v5"/><path d="M12 16.5v.01"/></svg>
+    <div id="bannerText"></div>
+  </div>
+
+  <section class="card input-card">
+    <div class="card-head">
+      <h2>视频链接</h2>
+      <span class="hint">每行一个，可一次粘贴多个</span>
+    </div>
+
+    <textarea id="urls" spellcheck="false"
+      placeholder="粘贴视频链接，例如：&#10;https://www.youtube.com/watch?v=…&#10;https://x.com/…/status/…"></textarea>
+    <div class="detect-line" id="detectLine">
+      <span>支持 YouTube、X（推特）、Instagram、TikTok、Vimeo 等 1000+ 网站</span>
+    </div>
+    <div class="site-note">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4"/><path d="M12 8v.01"/></svg>
+      <div>部分网站需要登录才能下载，可在下方「高级选项」里选择<b>从浏览器读取登录状态</b>；哔哩哔哩请到左侧「哔哩哔哩」页面下载，效果更好。</div>
+    </div>
+
+    <div class="options-grid">
+      <div class="field">
+        <label class="field-label">下载内容</label>
+        <div class="segmented" id="kindSeg">
+          <button type="button" data-v="video" class="on">
+            <svg viewBox="0 0 24 24"><rect x="2.5" y="5" width="19" height="14" rx="2"/><path d="m10 9.5 4.5 2.5L10 14.5z"/></svg>视频
+          </button>
+          <button type="button" data-v="audio">
+            <svg viewBox="0 0 24 24"><path d="M9 18V6l10-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/></svg>仅音频
+          </button>
+        </div>
+      </div>
+
+      <div class="field" id="qualityField">
+        <label class="field-label">画质</label>
+        <select id="quality">
+          <option value="best">最高可用（推荐）</option>
+          <option value="2160">4K</option>
+          <option value="1080">1080P</option>
+          <option value="720">720P</option>
+          <option value="480">480P</option>
+        </select>
+      </div>
+
+      <div class="field">
+        <label class="field-label">输出格式</label>
+        <select id="container">
+          <option value="mp4-h264" selected>MP4 · H.264（什么播放器都能播，最高 1080P）</option>
+          <option value="mp4">MP4（保留原编码，可能播不了）</option>
+          <option value="auto">自动（网站原始格式）</option>
+          <option value="mkv">MKV（可放多音轨）</option>
+          <option value="webm">WEBM（体积更小）</option>
+        </select>
+      </div>
+
+      <div class="field" id="audioFormatField">
+        <label class="field-label">音频格式（仅音频时）</label>
+        <select id="audioFormat">
+          <option value="mp3">MP3（通用格式）</option>
+          <option value="m4a">M4A（不重新编码）</option>
+        </select>
+      </div>
+
+      <div class="field field-dir">
+        <label class="field-label">保存到</label>
+        <div class="dir-row">
+          <input id="dir" readonly title="下载文件保存位置">
+          <button class="btn-ghost" id="chooseDir">
+            <svg viewBox="0 0 24 24"><path d="M3 7.5A1.5 1.5 0 0 1 4.5 6H9l2 2.5h8.5A1.5 1.5 0 0 1 21 10v7.5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"/></svg>
+            选择
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <details class="advanced">
+      <summary>
+        <svg viewBox="0 0 24 24"><polyline points="9 6 15 12 9 18"/></svg>
+        高级选项
+      </summary>
+      <div class="adv-grid">
+        <div class="field">
+          <label class="field-label">浏览器登录状态（需要登录的网站用）</label>
+          <select id="browser">
+            <option value="none">不使用</option>
+          </select>
+        </div>
+        <div class="field">
+          <label class="field-label">下载并发数（提速）</label>
+          <select id="threads">
+            <option value="1">1 个连接（最省带宽）</option>
+            <option value="4">4 个连接</option>
+            <option value="8" selected>8 个连接（推荐）</option>
+            <option value="16">16 个连接（最快）</option>
+          </select>
+        </div>
+        <div class="field field-dir">
+          <label class="field-label">&nbsp;</label>
+          <label class="check">
+            <input type="checkbox" id="noPlaylist">
+            <span>只下载当前视频（不展开合集）</span>
+          </label>
+        </div>
+        <div class="field field-dir">
+          <label class="field-label">附加参数（懂命令行再用）</label>
+          <input class="txt" id="extra" placeholder="原样传给 yt-dlp，例如 --proxy http://127.0.0.1:7890">
+        </div>
+        <div class="adv-note">
+          下载用 <b>yt-dlp</b> 完成，音视频由 ffmpeg 自动合并。下载速度主要受目标网站和网络线路限制，
+          并发数调高通常更快；如果网站限流或网络不稳，可以试着降到 1～4 个连接。
+        </div>
+      </div>
+    </details>
+
+    <div class="actions">
+      <button class="btn-primary" id="startBtn">
+        <svg viewBox="0 0 24 24"><path d="M12 3v12"/><path d="M6.5 10.5 12 16l5.5-5.5"/><path d="M4 20h16"/></svg>
+        开始下载
+      </button>
+      <span class="spacer"></span>
+      <span class="kbhint"><kbd>Ctrl</kbd> + <kbd>Enter</kbd> 快速开始</span>
+    </div>
+  </section>
+
+  <section class="tasks-section">
+    <div class="tasks-head">
+      <h2>下载任务</h2>
+      <span class="count" id="taskCount">0</span>
+      <span class="spacer"></span>
+      <button id="openFolderBtn">打开下载文件夹</button>
+      <button id="clearDoneBtn" disabled>清空已完成</button>
+    </div>
+    <div id="taskList" class="task-list"></div>
+    <div class="empty-state" id="emptyState">
+      <div class="icon">
+        <svg viewBox="0 0 24 24"><path d="M12 3v12"/><path d="M6.5 10.5 12 16l5.5-5.5"/><path d="M4 20h16"/></svg>
+      </div>
+      <div class="empty-title">还没有下载任务</div>
+      <div class="empty-desc">把视频链接粘到上面，点「开始下载」</div>
+    </div>
+  </section>
+</main>
+
+<div class="toast-wrap" id="toastWrap"></div>
+
+<script src="/assets/app.js"></script>
+<script>
+(function () {
+  "use strict";
+  const { $, $$ } = VD;
+  const ui = { kind: "video" };
+
+  // ---------- 下载类型 ----------
+  function setKind(kind) {
+    ui.kind = kind;
+    $$("#kindSeg button").forEach((b) => b.classList.toggle("on", b.dataset.v === kind));
+    const isAudio = kind === "audio";
+    $("#qualityField").style.display = isAudio ? "none" : "";
+    // 视频模式选输出格式，仅音频模式选音频格式，另一个置灰
+    const containerSel = $("#container");
+    const audioSel = $("#audioFormat");
+    if (containerSel) containerSel.disabled = isAudio;
+    if (audioSel) audioSel.disabled = !isAudio;
+  }
+  $$("#kindSeg button").forEach((b) => {
+    b.addEventListener("click", () => setKind(b.dataset.v));
+  });
+
+  // ---------- 链接识别 ----------
+  function updateDetect() {
+    const list = VD.splitUrls($("#urls").value);
+    const line = $("#detectLine");
+    if (!list.length) {
+      line.innerHTML = '<span>支持 YouTube、X（推特）、Instagram、TikTok、Vimeo 等 1000+ 网站</span>';
+      return;
+    }
+    const bili = list.filter(VD.detectBili).length;
+    const other = list.length - bili;
+    let html = '<span class="pill ok">已识别 ' + list.length + ' 个链接</span>';
+    if (other) html += '<span class="pill generic">通用站点 ' + other + '</span>';
+    if (bili) html += '<span class="pill warnp">' + bili + ' 个是 B 站链接</span>';
+    if (bili) html += '<span>B 站建议去「哔哩哔哩」页面下载</span>';
+    line.innerHTML = html;
+  }
+  $("#urls").addEventListener("input", updateDetect);
+
+  // ---------- 回填上次选项 ----------
+  function setSelect(sel, val) {
+    if (!val) return;
+    const el = $(sel);
+    if (!el) return;
+    if (Array.from(el.options).some((o) => o.value === val)) el.value = val;
+  }
+
+  window.__applySavedOptions = function (o) {
+    if (!o) return;
+    if (o.kind === "audio") setKind("audio");
+    setSelect("#quality", o.quality);
+    setSelect("#container", o.container);
+    setSelect("#audioFormat", o.audioFormat);
+    setSelect("#browser", o.browser);
+    setSelect("#threads", o.threads);
+    if (o.extra) $("#extra").value = o.extra;
+    if (o.noPlaylist) $("#noPlaylist").checked = true;
+  };
+
+  updateDetect();
+
+  VD.init({
+    engine: "ytdlp",
+    collectPayload() {
+      return {
+        mode: "ytdlp",
+        kind: ui.kind,
+        quality: $("#quality").value,
+        dir: $("#dir").value,
+        browser: $("#browser").value,
+        audioFormat: $("#audioFormat").value,
+        container: $("#container").value,
+        threads: $("#threads").value,
+        extra: $("#extra").value.trim(),
+        noPlaylist: $("#noPlaylist").checked,
+      };
+    },
+    afterStart() {
+      updateDetect();
+    },
+    onState(s) {
+      const badge = $("#toolBadge");
+      const yt = s.tools.ytdlp;
+      badge.innerHTML = "yt-dlp <b>" + (yt.version || (yt.ok ? "已就绪" : "缺失")) + "</b>";
+      badge.style.display = yt.ok ? "" : "none";
+
+      let msg = "";
+      if (!yt.ok) {
+        msg += "没有找到 yt-dlp.exe，下载功能不可用。 ";
+      }
+      if (!s.tools.ffmpeg.ok) {
+        msg += "没有找到 ffmpeg，音视频可能无法合并。 ";
+      }
+      if (msg) {
+        $("#bannerText").textContent = msg + "请确认工具仍在原位置，或修改 app.json 里的路径。";
+        $("#banner").classList.add("show");
+      } else {
+        $("#banner").classList.remove("show");
+      }
+    },
+  });
+})();
+</script>
+</body>
+</html>

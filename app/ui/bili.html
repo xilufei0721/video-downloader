@@ -1,0 +1,380 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>哔哩哔哩下载</title>
+<link rel="stylesheet" href="/assets/app.css">
+</head>
+<body data-page-title="哔哩哔哩下载">
+
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="logo">
+      <svg viewBox="0 0 24 24"><path d="M12 3v12"/><path d="M6.5 10.5 12 16l5.5-5.5"/><path d="M4 20h16"/></svg>
+    </div>
+    <div class="brand">
+      <h1>视频下载器</h1>
+      <p>BBDown · 哔哩哔哩</p>
+    </div>
+    <nav class="tabs">
+      <a class="tab on" data-engine="bbdown" href="/bili"><span class="dotmark"></span>哔哩哔哩</a>
+      <a class="tab" data-engine="ytdlp" href="/general"><span class="dotmark"></span>通用视频站</a>
+      <a class="tab" data-engine="anich" href="/anich"><span class="dotmark"></span>AniCh 番剧</a>
+    </nav>
+    <div class="topbar-spacer"></div>
+    <span class="tool-badge" id="toolBadge">BBDown <b>—</b></span>
+    <button class="login-chip" id="loginChip" title="点击登录哔哩哔哩">
+      <span class="pt"></span><span id="loginChipText">未登录</span>
+    </button>
+    <span class="status-dot" id="serverDot" title="界面服务运行中"></span>
+  </div>
+</header>
+
+<main>
+  <div class="banner" id="banner">
+    <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v5"/><path d="M12 16.5v.01"/></svg>
+    <div id="bannerText"></div>
+  </div>
+
+  <div class="login-tip" id="loginTip">
+    <svg viewBox="0 0 24 24"><path d="M12 3 4 6.5v5.6c0 4.3 3.4 7.3 8 8.4 4.6-1.1 8-4.1 8-8.4V6.5z"/><path d="M12 8.5v3.2"/><path d="M12 14.8v.01"/></svg>
+    <div class="tip-body">你现在<b>没有登录哔哩哔哩</b>，最高只能解析到 480P。登录后可下载 1080P、4K 等高画质，登录状态会保存。</div>
+    <button id="tipLoginBtn">立即登录</button>
+  </div>
+
+  <!-- 下载设置 -->
+  <section class="card input-card">
+    <div class="card-head">
+      <h2>视频链接</h2>
+      <span class="hint">每行一个，可一次粘贴多个</span>
+    </div>
+
+    <textarea id="urls" spellcheck="false"
+      placeholder="粘贴哔哩哔哩链接，例如：&#10;https://www.bilibili.com/video/BV1xx411c7mD&#10;也可以直接粘贴 BV 号，或番剧 / 课程链接"></textarea>
+    <div class="detect-line" id="detectLine">
+      <span>支持普通视频、番剧、课程、收藏夹、UP 主空间链接</span>
+    </div>
+
+    <div class="options-grid">
+      <div class="field">
+        <label class="field-label">下载内容</label>
+        <div class="segmented" id="kindSeg">
+          <button type="button" data-v="video" class="on">
+            <svg viewBox="0 0 24 24"><rect x="2.5" y="5" width="19" height="14" rx="2"/><path d="m10 9.5 4.5 2.5L10 14.5z"/></svg>视频
+          </button>
+          <button type="button" data-v="audio">
+            <svg viewBox="0 0 24 24"><path d="M9 18V6l10-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/></svg>仅音频
+          </button>
+        </div>
+      </div>
+
+      <div class="field" id="qualityField">
+        <label class="field-label">画质</label>
+        <select id="quality">
+          <option value="best">最高可用（推荐）</option>
+          <option value="2160">4K 超清</option>
+          <option value="1080">1080P</option>
+          <option value="720">720P</option>
+          <option value="480">480P</option>
+          <option value="360">360P</option>
+        </select>
+      </div>
+
+      <div class="field" id="pageField">
+        <label class="field-label">下载哪个分 P</label>
+        <input class="txt" id="page" placeholder="留空下载全部分 P，或填 1、1,3-5、LAST">
+      </div>
+
+      <div class="field">
+        <label class="field-label">视频编码</label>
+        <select id="encoding">
+          <option value="avc,hevc,av1">AVC 优先（兼容性最好）</option>
+          <option value="hevc,av1,avc">HEVC 优先（体积更小）</option>
+          <option value="av1,hevc,avc">AV1 优先（最新编码）</option>
+        </select>
+      </div>
+
+      <div class="field field-dir">
+        <label class="field-label">保存到</label>
+        <div class="dir-row">
+          <input id="dir" readonly title="下载文件保存位置">
+          <button class="btn-ghost" id="chooseDir">
+            <svg viewBox="0 0 24 24"><path d="M3 7.5A1.5 1.5 0 0 1 4.5 6H9l2 2.5h8.5A1.5 1.5 0 0 1 21 10v7.5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"/></svg>
+            选择
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <details class="advanced">
+      <summary>
+        <svg viewBox="0 0 24 24"><polyline points="9 6 15 12 9 18"/></svg>
+        高级选项
+      </summary>
+      <div class="adv-grid">
+        <div class="field field-dir">
+          <label class="field-label">附加参数（懂命令行再用）</label>
+          <input class="txt" id="extra" placeholder="原样传给 BBDown，例如 --use-tv-api">
+        </div>
+        <div class="adv-note">
+          下载用 <b>BBDown</b> 完成，文件由 ffmpeg 自动合并为 MP4。B 站未登录时只能拿到 480P 及以下画质。
+        </div>
+      </div>
+    </details>
+
+    <div class="actions">
+      <button class="btn-primary" id="startBtn">
+        <svg viewBox="0 0 24 24"><path d="M12 3v12"/><path d="M6.5 10.5 12 16l5.5-5.5"/><path d="M4 20h16"/></svg>
+        开始下载
+      </button>
+      <span class="spacer"></span>
+      <span class="kbhint"><kbd>Ctrl</kbd> + <kbd>Enter</kbd> 快速开始</span>
+    </div>
+  </section>
+
+  <!-- 任务 -->
+  <section class="tasks-section">
+    <div class="tasks-head">
+      <h2>下载任务</h2>
+      <span class="count" id="taskCount">0</span>
+      <span class="spacer"></span>
+      <button id="openFolderBtn">打开下载文件夹</button>
+      <button id="clearDoneBtn" disabled>清空已完成</button>
+    </div>
+    <div id="taskList" class="task-list"></div>
+    <div class="empty-state" id="emptyState">
+      <div class="icon">
+        <svg viewBox="0 0 24 24"><path d="M12 3v12"/><path d="M6.5 10.5 12 16l5.5-5.5"/><path d="M4 20h16"/></svg>
+      </div>
+      <div class="empty-title">还没有下载任务</div>
+      <div class="empty-desc">把哔哩哔哩链接粘到上面，点「开始下载」</div>
+    </div>
+  </section>
+</main>
+
+<!-- 登录弹窗 -->
+<div class="modal-backdrop" id="loginModal">
+  <div class="modal" role="dialog" aria-labelledby="loginTitle">
+    <h2 id="loginTitle">登录哔哩哔哩</h2>
+    <p class="modal-desc" id="loginDesc">用手机上的哔哩哔哩 App 扫码登录。登录后可下载 1080P、4K 等高画质，登录状态会一直保存。</p>
+    <div class="qr-wrap" id="qrWrap">
+      <div class="qr-loading" id="qrLoading">
+        <div class="spinner"></div>
+        <span>正在获取二维码…</span>
+      </div>
+      <img id="qrImg" alt="哔哩哔哩登录二维码">
+    </div>
+    <div class="login-status" id="loginStatus"></div>
+    <div class="modal-actions" id="modalActions">
+      <button class="btn-ghost" id="refreshQrBtn">刷新二维码</button>
+      <button class="primary" id="closeLoginBtn">关闭</button>
+    </div>
+    <div class="modal-actions" id="modalActionsLogged" style="display:none">
+      <button class="btn-ghost" id="logoutBtn">退出登录</button>
+      <button class="primary" id="closeLoginBtn2">关闭</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast-wrap" id="toastWrap"></div>
+
+<script src="/assets/app.js"></script>
+<script>
+(function () {
+  "use strict";
+  const { $, $$ } = VD;
+  const ui = { kind: "video", opened: false, lastQrTs: 0, lastOk: false };
+
+  // ---------- 下载类型 ----------
+  function setKind(kind) {
+    ui.kind = kind;
+    $$("#kindSeg button").forEach((b) => b.classList.toggle("on", b.dataset.v === kind));
+    const isAudio = kind === "audio";
+    $("#qualityField").style.display = isAudio ? "none" : "";
+    $("#pageField").style.display = isAudio ? "none" : "";
+    $("#encoding").closest(".field").style.display = isAudio ? "none" : "";
+  }
+  $$("#kindSeg button").forEach((b) => {
+    b.addEventListener("click", () => setKind(b.dataset.v));
+  });
+
+  // ---------- 链接识别 ----------
+  function updateDetect() {
+    const list = VD.splitUrls($("#urls").value);
+    const line = $("#detectLine");
+    if (!list.length) {
+      line.innerHTML = '<span>支持普通视频、番剧、课程、收藏夹、UP 主空间链接</span>';
+      return;
+    }
+    const bili = list.filter(VD.detectBili).length;
+    const other = list.length - bili;
+    let html = '<span class="pill ok">已识别 ' + list.length + ' 个链接</span>';
+    if (bili) html += '<span class="pill bili">哔哩哔哩 ' + bili + '</span>';
+    if (other) html += '<span class="pill warnp">' + other + ' 个不是 B 站链接</span>';
+    if (other) html += '<span>非 B 站链接请到「通用视频站」下载</span>';
+    line.innerHTML = html;
+  }
+  $("#urls").addEventListener("input", updateDetect);
+
+  // ---------- 登录 ----------
+  function showLoggedState(loggedIn) {
+    $("#qrWrap").style.display = loggedIn ? "none" : "";
+    $("#loginDesc").style.display = loggedIn ? "none" : "";
+    $("#modalActions").style.display = loggedIn ? "none" : "flex";
+    $("#modalActionsLogged").style.display = loggedIn ? "flex" : "none";
+    if (loggedIn) {
+      $("#loginStatus").textContent = "当前已登录，可以下载高画质视频。";
+      $("#loginStatus").className = "login-status ok";
+    }
+  }
+
+  function openLoginModal() {
+    ui.opened = true;
+    $("#loginModal").classList.add("show");
+    if (ui.lastOk) {
+      showLoggedState(true);
+      return;
+    }
+    showLoggedState(false);
+    $("#qrImg").classList.remove("show");
+    $("#qrLoading").style.display = "flex";
+    $("#loginStatus").textContent = "";
+    $("#loginStatus").className = "login-status";
+    VD.api("/api/login/start", {}).then((r) => {
+      if (!r.ok) VD.toast(r.message || "启动登录失败", "err");
+    }).catch(() => VD.toast("启动登录失败", "err"));
+  }
+
+  function closeLoginModal(silent) {
+    ui.opened = false;
+    $("#loginModal").classList.remove("show");
+    if (!silent) VD.api("/api/login/cancel", {}).catch(() => {});
+  }
+
+  function refreshQr() {
+    ui.lastQrTs = 0;
+    VD.api("/api/login/start", {}).then((r) => {
+      if (!r.ok) VD.toast(r.message || "启动登录失败", "err");
+    }).catch(() => {});
+  }
+
+  async function logout() {
+    if (!window.confirm("退出登录后需要重新扫码，确定吗？")) return;
+    try {
+      await VD.api("/api/login/logout", {});
+      ui.lastOk = false;
+      showLoggedState(false);
+      closeLoginModal(true);
+      VD.toast("已退出登录", "ok");
+    } catch (e) {
+      VD.toast("退出登录失败", "err");
+    }
+  }
+
+  $("#loginChip").addEventListener("click", openLoginModal);
+  $("#tipLoginBtn").addEventListener("click", openLoginModal);
+  $("#closeLoginBtn").addEventListener("click", () => closeLoginModal(false));
+  $("#closeLoginBtn2").addEventListener("click", () => closeLoginModal(false));
+  $("#refreshQrBtn").addEventListener("click", refreshQr);
+  $("#logoutBtn").addEventListener("click", logout);
+  $("#loginModal").addEventListener("click", (e) => {
+    if (e.target === $("#loginModal")) closeLoginModal(false);
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && ui.opened) closeLoginModal(false);
+  });
+
+  // ---------- 状态更新 ----------
+  function updateLoginUI(login, loggedIn) {
+    ui.lastOk = loggedIn;
+
+    const chip = $("#loginChip");
+    chip.classList.toggle("ok", loggedIn);
+    $("#loginChipText").textContent = loggedIn ? "已登录" : "未登录";
+    $("#loginTip").classList.toggle("show", !loggedIn);
+
+    if (!ui.opened) return;
+
+    if (loggedIn) {
+      showLoggedState(true);
+      if (login && login.message === "登录成功") {
+        VD.toast("登录成功，可以下载高画质了", "ok");
+      }
+      return;
+    }
+    showLoggedState(false);
+    if (login && login.hasQr) {
+      $("#qrLoading").style.display = "none";
+      const img = $("#qrImg");
+      img.classList.add("show");
+      if (login.qrTime !== ui.lastQrTs) {
+        ui.lastQrTs = login.qrTime;
+        img.src = "/api/qrcode.png?t=" + Date.now();
+      }
+      $("#loginStatus").textContent = login.message || "用手机 App 扫码登录";
+      $("#loginStatus").className = "login-status";
+    } else if (login && login.message) {
+      $("#loginStatus").textContent = login.message;
+      $("#loginStatus").className =
+        "login-status" + (/成功/.test(login.message) ? " ok" : "");
+    }
+  }
+
+  // ---------- 回填上次选项 ----------
+  function setSelect(sel, val) {
+    if (!val) return;
+    const el = $(sel);
+    if (!el) return;
+    if (Array.from(el.options).some((o) => o.value === val)) el.value = val;
+  }
+
+  window.__applySavedOptions = function (o) {
+    if (!o) return;
+    if (o.kind === "audio") setKind("audio");
+    setSelect("#quality", o.quality);
+    setSelect("#encoding", o.encoding);
+    if (o.page) $("#page").value = o.page;
+    if (o.extra) $("#extra").value = o.extra;
+  };
+
+  // ---------- 启动 ----------
+  updateDetect();
+
+  VD.init({
+    engine: "bbdown",
+    collectPayload() {
+      return {
+        mode: "bbdown",
+        kind: ui.kind,
+        quality: $("#quality").value,
+        dir: $("#dir").value,
+        page: $("#page").value.trim(),
+        encoding: $("#encoding").value,
+        extra: $("#extra").value.trim(),
+      };
+    },
+    afterStart() {
+      updateDetect();
+    },
+    onState(s) {
+      const badge = $("#toolBadge");
+      const bb = s.tools.bbdown;
+      badge.innerHTML = "BBDown <b>" + (bb.version || (bb.ok ? "已就绪" : "缺失")) + "</b>";
+      badge.style.display = bb.ok ? "" : "none";
+
+      if (!bb.ok) {
+        $("#bannerText").textContent =
+          "没有找到 BBDown.exe，下载功能不可用。请确认 BBDown 仍在原来的位置，或修改 app.json 里的路径。";
+        $("#banner").classList.add("show");
+      } else {
+        $("#banner").classList.remove("show");
+      }
+
+      updateLoginUI(s.login, s.loggedIn);
+    },
+  });
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,25 @@
+# 下载的视频（体积太大，不入库）
+下载的文件/
+
+# 运行日志
+app/日志/
+*.log
+
+# 本机配置（含个人保存路径），首次运行会自动生成
+app/app.json
+app/BBDown.data
+app/BBDownTV.data
+app/qrcode.png
+
+# 备份与验证产物
+app/_backup_*/
+_shots_*/
+_acl_report/
+_bbtest/
+__pycache__/
+*.pyc
+
+# 系统文件
+Thumbs.db
+desktop.ini
+.DS_Store
