@@ -21,6 +21,7 @@ import os
 import re
 import shlex
 import shutil
+import socket
 import sqlite3
 import struct
 import subprocess
@@ -43,9 +44,11 @@ from download_history import DownloadHistory
 
 # ---------------------------------------------------------------- 路径常量
 
-APP_DIR = Path(__file__).resolve().parent          # …\视频下载\下载器
-ROOT_DIR = APP_DIR.parent                          # …\视频下载
-UI_DIR = APP_DIR / "ui"
+ASSET_DIR = Path(__file__).resolve().parent
+PORTABLE = getattr(sys, "frozen", False)
+ROOT_DIR = Path(sys.executable).resolve().parent if PORTABLE else ASSET_DIR.parent
+APP_DIR = ROOT_DIR / "data" if PORTABLE else ASSET_DIR
+UI_DIR = ASSET_DIR / "ui"
 CONFIG_PATH = APP_DIR / "app.json"
 LOG_DIR = APP_DIR / "日志"
 SERVER_LOG = LOG_DIR / "server.log"
@@ -110,6 +113,15 @@ def save_config():
         log("保存配置失败: " + traceback.format_exc())
 
 
+def _clean_dir(value, fallback=None) -> str:
+    """清洗保存目录：空值或含替换字符（编码损坏）时回退到默认目录，
+    避免乱码路径被写进配置、又生成乱码文件夹。"""
+    text = str(value or "").strip()
+    if not text or "\ufffd" in text:
+        return str(fallback or DEFAULT_DOWNLOAD_DIR)
+    return text
+
+
 def _repair_damaged_paths():
     """历史版本的配置可能用错编码写入了中文路径（变成「锟斤拷」这类替换字符），
     这种路径没法用，检测到就回退到默认下载目录。"""
@@ -123,7 +135,7 @@ def _repair_damaged_paths():
         changed = True
     options = CONFIG.get("options")
     if isinstance(options, dict):
-        for key in ("bbdown", "ytdlp", "anich"):
+        for key in ("bbdown", "ytdlp", "anich", "silver"):
             block = options.get(key)
             if isinstance(block, dict) and damaged(block.get("dir")):
                 block["dir"] = str(DEFAULT_DOWNLOAD_DIR)
@@ -141,6 +153,9 @@ _repair_damaged_paths()
 
 def _candidates(kind: str):
     """按优先级给出候选路径。"""
+    if PORTABLE:
+        name = {"bbdown": "BBDown.exe", "ytdlp": "yt-dlp.exe", "ffmpeg": "ffmpeg.exe"}[kind]
+        return [ROOT_DIR / "tools" / name]
     if kind == "bbdown":
         return [
             CONFIG.get("bbdown"),
@@ -253,6 +268,8 @@ def tool_version(kind: str):
 def bbdown_dir() -> Path:
     if BB_DOWN:
         return BB_DOWN.parent
+    if PORTABLE:
+        return ROOT_DIR / "tools"
     return Path(r"D:\BBDown")
 
 
@@ -528,12 +545,73 @@ def _anich_parse_vod(buf):
 
 # ---------------- 网络请求 ----------------
 
+# 关掉梯子后，Windows 的「系统代理」常常还指向 127.0.0.1:7890 这类已经没人监听的端口。
+# urllib 默认会继续走这个代理，于是所有请求都报「连接失败」。所以发请求前先确认代理端口
+# 还能连上：连不上就绕过代理直连；代理可用但请求失败时，也再直连试一次。
+_DIRECT_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+_PROXY_CHECK_LOCK = threading.Lock()
+_PROXY_CHECK = {"key": "", "at": 0.0, "ready": True}
+
+
+def _active_proxy_url():
+    """返回当前 https 请求会使用的代理地址；没有配置代理时返回空字符串。"""
+    proxies = urllib.request.getproxies()
+    for name in ("https", "http", "all"):
+        value = proxies.get(name)
+        if value:
+            return value if "://" in value else "http://" + value
+    return ""
+
+
+def _proxy_port_open(proxy_url, timeout=0.6):
+    """只连一下代理端口，判断代理软件（梯子）是否还在运行。"""
+    try:
+        parsed = urllib.parse.urlsplit(proxy_url)
+        host = parsed.hostname
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        if not host:
+            return True
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def system_proxy_ready():
+    """系统代理是否还能用；没配代理时算可用（此时本来就直接连）。结果缓存 3 秒。"""
+    proxy = _active_proxy_url()
+    if not proxy:
+        return True
+    now = time.time()
+    with _PROXY_CHECK_LOCK:
+        if _PROXY_CHECK["key"] == proxy and now - _PROXY_CHECK["at"] < 3:
+            return _PROXY_CHECK["ready"]
+    ready = _proxy_port_open(proxy)
+    with _PROXY_CHECK_LOCK:
+        _PROXY_CHECK.update({"key": proxy, "at": now, "ready": ready})
+    return ready
+
+
+def _urlopen_with_proxy_fallback(url, headers, timeout):
+    """按系统代理请求网址；代理已失效时自动绕过代理直连。
+    注意每次尝试都要新建 Request：走代理时 urllib 会把 Request.host 改成代理地址。"""
+    if system_proxy_ready():
+        try:
+            req = urllib.request.Request(url, headers=dict(headers))
+            return urllib.request.urlopen(req, timeout=timeout)
+        except urllib.error.HTTPError:
+            raise
+        except Exception:
+            pass
+    req = urllib.request.Request(url, headers=dict(headers))
+    return _DIRECT_OPENER.open(req, timeout=timeout)
+
+
 def _anich_fetch_once(url, headers, timeout):
     """先走 urllib；彻底连不上时用系统 curl 兜底（个别节点会挑客户端指纹）。
     返回 (HTTP 状态码或 None, body)。"""
     try:
-        req = urllib.request.Request(url, headers=dict(headers))
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _urlopen_with_proxy_fallback(url, headers, timeout) as resp:
             return resp.status, resp.read()
     except urllib.error.HTTPError as exc:
         try:
@@ -546,10 +624,15 @@ def _anich_fetch_once(url, headers, timeout):
     curl = shutil.which("curl")
     if curl:
         try:
+            cmd = [curl, "-sS", "-L", "--connect-timeout", str(timeout),
+                   "--max-time", str(timeout * 2), "-w", "\n%{http_code}",
+                   "-A", str(headers.get("User-Agent", ""))]
+            # curl 本来不读 Windows 系统代理（只读环境变量）；代理已失效时再明确禁用它
+            if not system_proxy_ready():
+                cmd += ["--noproxy", "*"]
+            cmd.append(url)
             proc = subprocess.run(
-                [curl, "-sS", "-L", "--connect-timeout", str(timeout),
-                 "--max-time", str(timeout * 2), "-w", "\n%{http_code}",
-                 "-A", str(headers.get("User-Agent", "")), url],
+                cmd,
                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                 timeout=timeout * 2 + 4, creationflags=CREATE_NO_WINDOW)
             if proc.returncode == 0:
@@ -583,6 +666,8 @@ def anich_api_get(path, timeout=ANICH_TIMEOUT):
             code, body = _anich_fetch_once(url, headers, timeout)
             if code == 200:
                 ANICH_STATUS["api"] = base
+                ANICH_STATUS.update({"ok": True, "version": "API 可用",
+                                     "checked": True, "error": ""})
                 return body
             if code == 404:
                 not_found += 1
@@ -590,6 +675,11 @@ def anich_api_get(path, timeout=ANICH_TIMEOUT):
             last_error = f"{base}: HTTP {code}" if code else f"{base}: 连接失败"
     if not_found:
         raise RuntimeError("接口返回 404：番剧 ID 或集数可能不存在")
+    proxy = _active_proxy_url()
+    if proxy and not system_proxy_ready():
+        raise RuntimeError(
+            f"AniCh 接口请求失败（{last_error or '所有节点都连不上'}。"
+            f"系统代理 {proxy} 连不上，已自动尝试直连仍失败），请重新开启梯子后再试")
     raise RuntimeError(f"AniCh 接口请求失败（{last_error or '所有节点都连不上'}），稍后再试")
 
 
@@ -677,7 +767,10 @@ def _anich_encode_url(url):
 # 实测稳定 / 实测容易失效的线路域名，用来排序：能下的排前面，用户少踩坑
 _ANICH_HOST_GOOD = (("emmmm.eu.org", 45), ("girigirilove.com", 45), ("31dm.com", 40),
                     ("sends.eu.org", 38), ("moedot.net", 30), ("rrcdnbf5.com", 25))
-_ANICH_HOST_BAD = (("yximgs.com", -55), ("kwai.net", -55), ("xhscdn.com", -45),
+# 黑名单优先于白名单：v-cdn.emmmm.eu.org 实测被 WAF 拦截（HTTP 403），
+# 虽然域名带 emmmm，也不能再给它加分、排到推荐第一位。
+_ANICH_HOST_BAD = (("v-cdn.emmmm.eu.org", -120),
+                   ("yximgs.com", -55), ("kwai.net", -55), ("xhscdn.com", -45),
                    ("akamaized.net", -35), ("byteimg.com", -25), ("ibyteimg.com", -25))
 
 
@@ -685,20 +778,26 @@ def _anich_line_score(line):
     """给线路打分：CDN 是否稳定、直链还是 HLS、画质高低。分数高的排前面。"""
     score = 0
     host = ""
+    path = ""
     try:
-        host = (urllib.parse.urlparse(_anich_encode_url(line.get("url") or "")).hostname or "").lower()
+        parsed = urllib.parse.urlparse(_anich_encode_url(line.get("url") or ""))
+        host = (parsed.hostname or "").lower()
+        path = (parsed.path or "").lower()
     except Exception:
         host = ""
-    for key, bonus in _ANICH_HOST_GOOD:
-        if host.endswith(key):
-            score += bonus
-            break
     for key, penalty in _ANICH_HOST_BAD:
         if host.endswith(key):
             score += penalty
             break
+    else:
+        for key, bonus in _ANICH_HOST_GOOD:
+            if host.endswith(key):
+                score += bonus
+                break
     if line.get("kind") == "file":
         score += 30
+    if path.endswith(".mp4"):
+        score += 20          # 真正的 MP4 直链最省事，优先于 HLS/占位线路
     quality = line.get("quality") or ""
     if quality == "1080P":
         score += 18
@@ -713,6 +812,35 @@ def _anich_line_score(line):
     return score
 
 
+def _anich_is_placeholder_playlist(head):
+    """识别源站占位播放列表：通常只有一段约 10 秒、指向 tip.ts 的提示视频。"""
+    text = head.decode("utf-8", "replace")
+    if "tip.ts" in text or "/tip." in text:
+        return True
+    durations = [float(x) for x in re.findall(r"#EXTINF:([0-9.]+)", text)]
+    return (len(durations) == 1 and durations[0] <= 15.0
+            and "#EXT-X-ENDLIST" in text and "#EXT-X-STREAM-INF" not in text)
+
+
+def _anich_stream_kind(head):
+    """按文件头判断响应内容：hls / video / page / unknown。
+    有些 CDN 会把播放列表或错误页标成 video/mp4，所以不能只信 Content-Type。"""
+    data = head[:64]
+    stripped = data.lstrip(b"\xef\xbb\xbf \t\r\n")
+    lowered = stripped.lower()
+    if stripped.startswith(b"#EXTM3U"):
+        return "hls"
+    if lowered.startswith((b"<!doctype", b"<html", b"<?xml", b"{")):
+        return "page"
+    if len(data) >= 8 and data[4:8] == b"ftyp":
+        return "video"
+    if data[:4] in (b"\x1a\x45\xdf\xa3", b"RIFF") or data[:3] == b"FLV":
+        return "video"
+    if data[:1] == b"\x47":          # MPEG-TS
+        return "video"
+    return "unknown"
+
+
 def _anich_probe_line(line, timeout=10):
     """快速探测一条线路是否真能下（只取 2KB 文件头 / 播放列表开头）。"""
     url = _anich_encode_url(line.get("url") or "")
@@ -722,19 +850,99 @@ def _anich_probe_line(line, timeout=10):
     if line.get("kind") != "hls":
         headers["Range"] = "bytes=0-2047"
     try:
-        req = urllib.request.Request(url, headers=headers)
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _urlopen_with_proxy_fallback(url, headers, timeout) as resp:
             head = resp.read(2048)
             ctype = (resp.headers.get("Content-Type") or "").lower()
-            if b"#EXTM3U" in head:
+            kind = _anich_stream_kind(head)
+            if kind == "hls":
+                if _anich_is_placeholder_playlist(head):
+                    return False
+                # 只有 URL 本身就标成 HLS 的线路才交给 yt-dlp；直链下载器不处理 m3u8
+                return line.get("kind") == "hls"
+            if kind == "video":
                 return True
-            if ctype.startswith("video/") or ctype == "application/octet-stream":
+            if kind == "page":
+                return False
+            if ctype.startswith("video/"):
                 return True
-            if b"ftyp" in head[:64] or head[:4] in (b"\x00\x00\x00\x18", b"\x00\x00\x00\x20"):
+            if ctype == "application/octet-stream" and b"ftyp" in head[:64]:
                 return True
             return False
     except Exception:
         return False
+
+
+def _anich_direct_mp4(line):
+    """是否为可直接下载的 MP4 直链（HLS 线路不参与测速）。"""
+    if line.get("kind") == "hls":
+        return False
+    try:
+        path = urllib.parse.urlparse(_anich_encode_url(line.get("url") or "")).path.lower()
+    except Exception:
+        return False
+    return path.endswith(".mp4")
+
+
+def _anich_speed_probe(line, sample_bytes=1024 * 1024, max_seconds=2.5, timeout=4):
+    """快速测一条 MP4 直链的下载速度（字节/秒）；不可用或不是视频返回 0。
+    只读前 1MB、最多测 2.5 秒，避免选线本身耗时太久。"""
+    url = _anich_encode_url(line.get("url") or "")
+    if not url or not _anich_direct_mp4(line):
+        return 0
+    headers = {"User-Agent": ANICH_BROWSER_UA, "Accept": "*/*",
+               "Range": f"bytes=0-{sample_bytes - 1}"}
+    try:
+        with _urlopen_with_proxy_fallback(url, headers, timeout=timeout) as resp:
+            head = resp.read(256)
+            if _anich_stream_kind(head) != "video":
+                return 0
+            got = len(head)
+            started = time.time()
+            while got < sample_bytes and time.time() - started < max_seconds:
+                chunk = resp.read(65536)
+                if not chunk:
+                    break
+                got += len(chunk)
+            elapsed = max(time.time() - started, 0.001)
+            return got / elapsed
+    except Exception:
+        return 0
+
+
+def _anich_auto_order(task, candidates):
+    """自动选线：对评分靠前的 MP4 直链做一次短测速。
+    只有某条线路明显更快（至少 2 倍）时才改用它，否则保持评分顺序（不轻易降画质）。
+    没测出速度的（超时、403、占位线路等）不会排到前面。"""
+    pool = [line for line in candidates[:6] if _anich_direct_mp4(line)][:3]
+    if len(pool) < 2:
+        return candidates
+    task["stage"] = "正在测速选线"
+    task["indeterminate"] = True
+    add_log(task, "正在测速选择较快的线路…")
+    speeds = {}
+    for line in pool:
+        if task["cancel"]:
+            raise RuntimeError("已取消")
+        speeds[id(line)] = _anich_speed_probe(line)
+        add_log(task, f"  线路 {line.get('index')} 速度约 {speeds[id(line)] / 1024:.0f}KB/s")
+    measured = [line for line in pool if speeds.get(id(line), 0) > 0]
+    if not measured:
+        add_log(task, "测速未得到有效结果，按默认评分选线")
+        return candidates
+    baseline = pool[0]                       # 评分最高的 MP4 候选
+    baseline_speed = speeds.get(id(baseline), 0)
+    fastest = max(measured, key=lambda line: speeds[id(line)])
+    fastest_speed = speeds[id(fastest)]
+    if fastest is baseline:
+        add_log(task, f"测速完成，线路 {baseline.get('index')} 最快，按默认顺序下载")
+        return candidates
+    if baseline_speed > 0 and fastest_speed < baseline_speed * 2.0:
+        add_log(task, f"测速完成，线路 {fastest.get('index')} 优势不明显"
+                      f"（{fastest_speed / 1024:.0f}KB/s vs {baseline_speed / 1024:.0f}KB/s），保持默认顺序")
+        return candidates
+    add_log(task, f"测速完成，线路 {fastest.get('index')} 明显更快"
+                  f"（约 {fastest_speed / 1024:.0f}KB/s vs 默认 {baseline_speed / 1024:.0f}KB/s），优先使用")
+    return [fastest] + [line for line in candidates if line is not fastest]
 
 
 # ---------------- 业务接口 ----------------
@@ -1014,6 +1222,9 @@ def build_ytdlp_cmd(job: dict):
 
     if job.get("no_playlist"):
         cmd.append("--no-playlist")
+
+    if not system_proxy_ready():
+        cmd += ["--proxy", ""]          # 系统代理已失效（比如刚关掉梯子），直接连
 
     extra = (job.get("extra") or "").strip()
     if extra:
@@ -1472,40 +1683,157 @@ def _anich_eta(seconds):
 
 
 def _anich_output_dir(job):
-    base = Path(job.get("dir") or DEFAULT_DOWNLOAD_DIR)
+    base = Path(_clean_dir(job.get("dir") or DEFAULT_DOWNLOAD_DIR))
     series = _anich_safe_name(job.get("seriesTitle"), f"番剧{job.get('id')}")
     target = base / series
     target.mkdir(parents=True, exist_ok=True)
     return target
 
 
-def run_anich_direct(task, job):
-    """普通视频直链下载（mp4 等）。"""
-    url = job["url"]
-    outdir = _anich_output_dir(job)
-    out_path = outdir / (_anich_safe_name(_anich_episode_label(job), "视频") + ".mp4")
-    tmp_path = str(out_path) + "." + task["historyId"] + ".part"
+class _AnichRangeUnsupported(RuntimeError):
+    pass
 
-    task["status"] = "downloading"
-    task["stage"] = "连接线路"
-    task["indeterminate"] = True
-    add_log(task, f"▶ 直链下载：{url[:180]}")
 
-    req = urllib.request.Request(_anich_encode_url(url), headers={
-        "User-Agent": ANICH_BROWSER_UA, "Accept": "*/*",
-    })
-    started = time.time()
-    add_log(task, "正在连接线路…")
+_SEGMENT_MIN_TOTAL = 8 * 1024 * 1024
+_SEGMENT_UNIT = 4 * 1024 * 1024
+
+
+def _anich_http_error_message(exc):
+    if exc.code == 403:
+        return "这条线路被源站拒绝访问（HTTP 403），请换一条线路"
+    return f"这条线路请求失败（HTTP {exc.code}），请换一条线路"
+
+
+def _anich_parallel_download(task, url, headers, total, tmp_path, started):
+    """多连接分段下载（需要服务器支持 Range）；返回时 tmp_path 已写满 total 字节。
+    服务器不支持 Range 时抛 _AnichRangeUnsupported，让调用方退回单连接。"""
+    workers = max(4, min(16, total // _SEGMENT_UNIT))
+    with open(tmp_path, "wb") as fh:
+        fh.truncate(total)
+    lock = threading.Lock()
+    state = {"done": 0, "error": None}
+    stop = threading.Event()
+
+    def worker(start, end):
+        pos = start
+        failures = 0
+        failure_message = ""
+        while pos < end and not stop.is_set():
+            if task["cancel"]:
+                stop.set()
+                return
+            req_headers = dict(headers)
+            req_headers["Range"] = f"bytes={pos}-{end - 1}"
+            try:
+                with _urlopen_with_proxy_fallback(url, req_headers, timeout=20) as resp:
+                    if getattr(resp, "status", 200) != 206:
+                        raise _AnichRangeUnsupported("服务器不支持分段下载")
+                    match = re.match(r"bytes\s+(\d+)-(\d+)/(\d+|\*)",
+                                     resp.headers.get("Content-Range") or "")
+                    if not match or int(match.group(1)) != pos:
+                        raise _AnichRangeUnsupported("服务器分段响应异常")
+                    with open(tmp_path, "r+b") as fh:
+                        fh.seek(pos)
+                        while pos < end and not stop.is_set():
+                            if task["cancel"]:
+                                stop.set()
+                                return
+                            chunk = resp.read(1 << 16)
+                            if not chunk:
+                                raise RuntimeError("连接提前中断")
+                            if pos + len(chunk) > end:
+                                chunk = chunk[:end - pos]
+                            fh.write(chunk)
+                            pos += len(chunk)
+                            with lock:
+                                state["done"] += len(chunk)
+                    failures = 0
+            except _AnichRangeUnsupported as exc:
+                with lock:
+                    if state["error"] is None:
+                        state["error"] = ("range", str(exc))
+                stop.set()
+                return
+            except urllib.error.HTTPError as exc:
+                if exc.code in (400, 403, 404):
+                    with lock:
+                        if state["error"] is None:
+                            state["error"] = ("fatal", _anich_http_error_message(exc))
+                    stop.set()
+                    return
+                failures += 1
+                failure_message = f"HTTP {exc.code}"
+            except Exception as exc:
+                failures += 1
+                failure_message = str(exc) or "连接中断"
+            if failures >= 5:
+                with lock:
+                    if state["error"] is None:
+                        state["error"] = ("fatal", failure_message or "连接中断")
+                stop.set()
+                return
+            if failures:
+                time.sleep(min(2.0, 0.4 * failures))
+
+    segment_size = total // workers
+    segments = []
+    for i in range(workers):
+        start = i * segment_size
+        end = total if i == workers - 1 else (i + 1) * segment_size
+        if end > start:
+            segments.append((start, end))
+    threads = [threading.Thread(target=worker, args=seg, daemon=True) for seg in segments]
+    for thread in threads:
+        thread.start()
+    last_emit = 0.0
+    while any(thread.is_alive() for thread in threads):
+        if task["cancel"]:
+            stop.set()
+        time.sleep(0.2)
+        now = time.time()
+        if now - last_emit >= 0.4:
+            last_emit = now
+            with lock:
+                done = state["done"]
+            speed = done / max(now - started, 0.001)
+            task["size"] = human_size(total)
+            task["speed"] = human_size(speed) + "/s"
+            task["progress"] = done * 100.0 / total
+            task["indeterminate"] = False
+            task["stage"] = f"下载中 {human_size(done)}/{human_size(total)}"
+            task["eta"] = _anich_eta((total - done) / speed) if speed > 0 else ""
+    for thread in threads:
+        thread.join()
+    if task["cancel"]:
+        raise RuntimeError("已取消")
+    with lock:
+        error = state["error"]
+        done = state["done"]
+    if error:
+        kind, message = error
+        if kind == "range":
+            raise _AnichRangeUnsupported(message)
+        raise RuntimeError(message)
+    if done < total:
+        raise RuntimeError(f"下载不完整（{human_size(done)}/{human_size(total)}），请换一条线路重试")
+
+
+def _anich_stream_download(task, url, headers, tmp_path, started):
+    """单连接下载（小文件、服务器不支持分段时使用）；结束前会校验内容是视频。"""
     try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
+        with _urlopen_with_proxy_fallback(url, headers, timeout=30) as resp:
             ctype = (resp.headers.get("Content-Type") or "").lower()
+            if "mpegurl" in ctype or "m3u8" in ctype:
+                raise RuntimeError("这条线路返回的是 HLS 播放列表，不是 MP4 视频，请换一条线路")
             if ctype.startswith("text/") or "json" in ctype or "html" in ctype:
                 raise RuntimeError("这条线路返回的是网页/文本，不是视频，请换一条线路")
             total = int(resp.headers.get("Content-Length") or 0)
+            encoding = (resp.headers.get("Content-Encoding") or "").lower()
             add_log(task, f"已连接：HTTP {resp.status}，"
                           f"{human_size(total) if total else '大小未知'}")
             done = 0
             last_emit = 0.0
+            head = b""
             with open(tmp_path, "wb") as fh:
                 while True:
                     if task["cancel"]:
@@ -1513,6 +1841,8 @@ def run_anich_direct(task, job):
                     chunk = resp.read(1 << 16)
                     if not chunk:
                         break
+                    if len(head) < 4096:
+                        head += chunk[:4096 - len(head)]
                     fh.write(chunk)
                     done += len(chunk)
                     now = time.time()
@@ -1530,6 +1860,83 @@ def run_anich_direct(task, job):
                         else:
                             task["indeterminate"] = True
                             task["stage"] = f"下载中 {human_size(done)}"
+        # 有些 CDN 会把播放列表/错误页标成 video/mp4 或 application/octet-stream，
+        # 不能只看 Content-Type，必须检查真正下到的内容，避免再出现 143 字节的「假 mp4」。
+        if total and not encoding and done < total:
+            raise RuntimeError(f"下载不完整（{human_size(done)}/{human_size(total)}），请换一条线路重试")
+        kind = _anich_stream_kind(head)
+        if kind == "hls":
+            tip = "（占位提示视频，说明这条线路已失效）" if _anich_is_placeholder_playlist(head) else ""
+            raise RuntimeError(f"这条线路返回的是 HLS 播放列表{tip}，不是 MP4 视频，请换一条线路")
+        if kind == "page":
+            raise RuntimeError("这条线路返回的是网页/错误页，不是视频，请换一条线路")
+        if kind != "video":
+            raise RuntimeError("这条线路下载到的不是视频文件，请换一条线路")
+    except urllib.error.HTTPError as exc:
+        raise RuntimeError(_anich_http_error_message(exc)) from exc
+
+
+def run_anich_direct(task, job):
+    """普通视频直链下载（mp4 等）。大文件先做 Range 预检，再分段多连接下载加速。"""
+    url = job["url"]
+    outdir = _anich_output_dir(job)
+    out_path = outdir / (_anich_safe_name(_anich_episode_label(job), "视频") + ".mp4")
+    tmp_path = str(out_path) + "." + task["historyId"] + ".part"
+
+    task["status"] = "downloading"
+    task["stage"] = "连接线路"
+    task["indeterminate"] = True
+    add_log(task, f"▶ 直链下载：{url[:180]}")
+
+    headers = {"User-Agent": ANICH_BROWSER_UA, "Accept": "*/*"}
+    url_encoded = _anich_encode_url(url)
+    started = time.time()
+    add_log(task, "正在连接线路…")
+    try:
+        segmented = False
+        total = 0
+        probe_headers = dict(headers)
+        probe_headers["Range"] = "bytes=0-65535"
+        try:
+            with _urlopen_with_proxy_fallback(url_encoded, probe_headers, timeout=30) as probe:
+                ctype = (probe.headers.get("Content-Type") or "").lower()
+                if "mpegurl" in ctype or "m3u8" in ctype:
+                    raise RuntimeError("这条线路返回的是 HLS 播放列表，不是 MP4 视频，请换一条线路")
+                if ctype.startswith("text/") or "json" in ctype or "html" in ctype:
+                    raise RuntimeError("这条线路返回的是网页/文本，不是视频，请换一条线路")
+                status = getattr(probe, "status", 200)
+                encoding = (probe.headers.get("Content-Encoding") or "").lower()
+                match = re.match(r"bytes\s+0-\d+/(\d+)",
+                                 probe.headers.get("Content-Range") or "")
+                if status == 206 and match:
+                    total = int(match.group(1))
+                elif status == 200:
+                    total = int(probe.headers.get("Content-Length") or 0)
+                head = probe.read(4096)
+                kind = _anich_stream_kind(head)
+                if kind == "hls":
+                    tip = "（占位提示视频，说明这条线路已失效）" if _anich_is_placeholder_playlist(head) else ""
+                    raise RuntimeError(f"这条线路返回的是 HLS 播放列表{tip}，不是 MP4 视频，请换一条线路")
+                if kind == "page":
+                    raise RuntimeError("这条线路返回的是网页/错误页，不是视频，请换一条线路")
+                if kind != "video":
+                    raise RuntimeError("这条线路下载到的不是视频文件，请换一条线路")
+                segmented = status == 206 and total >= _SEGMENT_MIN_TOTAL and not encoding
+        except urllib.error.HTTPError as exc:
+            raise RuntimeError(_anich_http_error_message(exc)) from exc
+        if segmented:
+            add_log(task, f"已连接：HTTP 206，{human_size(total)}，使用多连接分段下载（最多 16 连接）")
+            try:
+                _anich_parallel_download(task, url_encoded, headers, total, tmp_path, started)
+            except _AnichRangeUnsupported as exc:
+                add_log(task, f"分段下载不可用（{exc}），改用单连接下载…")
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+                _anich_stream_download(task, url_encoded, headers, tmp_path, started)
+        else:
+            _anich_stream_download(task, url_encoded, headers, tmp_path, started)
         if task["cancel"]:
             raise RuntimeError("已取消")
         os.replace(tmp_path, out_path)
@@ -1571,6 +1978,8 @@ def run_anich_hls(task, job):
            "--add-header", "User-Agent: " + ANICH_BROWSER_UA]
     if FFMPEG:
         cmd += ["--ffmpeg-location", str(FFMPEG.parent)]
+    if not system_proxy_ready():
+        cmd += ["--proxy", ""]          # 系统代理已失效，让 yt-dlp 直接连
     cmd.append(job["url"])
 
     task["status"] = "downloading"
@@ -1664,7 +2073,7 @@ def run_anich(task, job):
     """AniCh 任务入口。
 
     1) 没带线路地址的（整季 / 多集下载）自动挑一条；
-    2) 下载失败时自动换下一条线路重试（最多 3 条），别让一条坏线路直接报废整个任务。
+    2) 下载失败时自动换下一条线路重试（最多 5 条），别让一条坏线路直接报废整个任务。
     """
     if job.get("lineKey"):
         task.update(status="parsing", stage="读取指定线路", indeterminate=True)
@@ -1678,6 +2087,12 @@ def run_anich(task, job):
         return
 
     job = dict(job)
+    if not job.get("url"):
+        # 自动选线前要先请求线路接口；这一步可能受源站响应影响，
+        # 先更新状态，避免任务一直显示「排队中」让人以为没开始。
+        task["status"] = "parsing"
+        task["stage"] = "正在获取线路"
+        task["indeterminate"] = True
     candidates = []
     if job.get("url"):
         candidates.append({
@@ -1705,8 +2120,9 @@ def run_anich(task, job):
         task["status"] = "parsing"
         task["stage"] = "自动选择线路"
         task["indeterminate"] = True
+        candidates = _anich_auto_order(task, candidates)
 
-    limit = min(3, len(candidates))
+    limit = min(5, len(candidates))
     last_error = None
     for attempt in range(limit):
         if task["cancel"]:
@@ -2091,21 +2507,33 @@ def choose_directory(initial: str) -> str:
         DEFAULT_DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
     except OSError:
         pass
+    if PORTABLE:
+        selected = portable_file_dialog("directory", init)
+        return selected[0] if selected else ""
+    # 子进程用 print 输出中文路径时，Windows 管道的默认编码是 GBK，
+    # 父进程却按 UTF-8 解码，会得到一堆替换字符（之前「选目录后路径乱码」的根因）。
+    # 让子进程输出 JSON（默认 ensure_ascii=True，纯 ASCII），父进程再 json.loads，彻底避开编码问题。
     code = (
-        "import tkinter as tk\n"
+        "import json, tkinter as tk\n"
         "from tkinter import filedialog\n"
         "r = tk.Tk()\n"
         "r.withdraw()\n"
         "r.attributes('-topmost', True)\n"
         "p = filedialog.askdirectory(initialdir=%r, title='选择视频保存文件夹', mustexist=False)\n"
-        "print(p or '')\n"
+        "print(json.dumps(p or ''))\n"
     ) % init
     exe = sys.executable or "python"
     try:
         res = subprocess.run([exe, "-c", code], capture_output=True, text=True,
                              encoding="utf-8", errors="replace", timeout=300,
                              creationflags=CREATE_NO_WINDOW)
-        return (res.stdout or "").strip()
+        out = (res.stdout or "").strip()
+        if not out:
+            return ""
+        try:
+            return str(json.loads(out))
+        except ValueError:
+            return out
     except Exception:
         log("选择目录失败: " + traceback.format_exc())
         return ""
@@ -2113,6 +2541,8 @@ def choose_directory(initial: str) -> str:
 
 def choose_video_files(initial: str):
     start = Path(initial) if initial else DEFAULT_DOWNLOAD_DIR
+    if PORTABLE:
+        return [Path(name) for name in portable_file_dialog("video", str(start))]
     script = """
 import json
 import sys
@@ -2138,6 +2568,14 @@ print(json.dumps(list(paths)))
     if result.returncode:
         raise RuntimeError("无法打开本地视频选择窗口")
     return [Path(name) for name in json.loads(result.stdout)]
+
+
+def portable_file_dialog(mode, initial):
+    with tempfile.TemporaryDirectory(prefix="video-downloader-dialog-") as folder:
+        result = Path(folder) / "selection.json"
+        subprocess.run([sys.executable, "--file-dialog", mode, initial, str(result)],
+                       check=True, timeout=300, creationflags=CREATE_NO_WINDOW)
+        return json.loads(result.read_text(encoding="utf-8"))
 
 
 def browsers_installed():
@@ -2177,7 +2615,7 @@ def ui_version() -> str:
                 "ui/bili.html", "ui/general.html", "ui/anich.html",
                 "ui/assets/app.css", "ui/assets/app.js"):
         try:
-            stamp = max(stamp, int((APP_DIR / rel).stat().st_mtime))
+            stamp = max(stamp, int((ASSET_DIR / rel).stat().st_mtime))
         except OSError:
             continue
     return str(stamp)
@@ -2475,7 +2913,7 @@ class Handler(BaseHTTPRequestHandler):
             "mode": data.get("mode") or "auto",
             "kind": data.get("kind") or "video",
             "quality": data.get("quality") or "best",
-            "dir": (data.get("dir") or str(DEFAULT_DOWNLOAD_DIR)).strip(),
+            "dir": _clean_dir(data.get("dir") or str(DEFAULT_DOWNLOAD_DIR)),
             "page": (data.get("page") or "").strip(),
             "encoding": (data.get("encoding") or "avc,hevc,av1").strip(),
             "browser": data.get("browser") or "none",
@@ -2528,7 +2966,7 @@ class Handler(BaseHTTPRequestHandler):
             return {"ok": False, "error": "兼容 MP4 需要安装 ffmpeg"}
         series_title = (data.get("title") or "").strip() or f"番剧 {bid}"
         cover = str(data.get("cover") or "").strip()[:2048]
-        root = (data.get("dir") or CONFIG.get("download_dir") or str(DEFAULT_DOWNLOAD_DIR)).strip()
+        root = _clean_dir(data.get("dir") or CONFIG.get("download_dir") or str(DEFAULT_DOWNLOAD_DIR))
         try:
             Path(root).mkdir(parents=True, exist_ok=True)
         except OSError as exc:
@@ -2620,6 +3058,10 @@ class Handler(BaseHTTPRequestHandler):
     @staticmethod
     def retry_task(task, options, force_new=False):
         options = dict(options)
+        # 老历史记录里可能存着乱码路径；重试/重新下载时一并修正，避免再建乱码文件夹
+        options["dir"] = _clean_dir(options.get("dir") or CONFIG.get("download_dir"))
+        if options.get("originalDir"):
+            options["originalDir"] = _clean_dir(options["originalDir"])
         if force_new and task["engine"] != "ffmpeg":
             # Use a fresh directory when a successful download already exists.
             # The original output and concurrent retries can then coexist.
@@ -2696,9 +3138,13 @@ class Handler(BaseHTTPRequestHandler):
 
     def handle_settings(self, data: dict):
         if "downloadDir" in data:
-            CONFIG["download_dir"] = data["downloadDir"]
+            CONFIG["download_dir"] = _clean_dir(data["downloadDir"])
         if "options" in data and isinstance(data["options"], dict):
-            CONFIG["options"] = data["options"]
+            options = data["options"]
+            for block in options.values():
+                if isinstance(block, dict) and "dir" in block:
+                    block["dir"] = _clean_dir(block["dir"])
+            CONFIG["options"] = options
         save_config()
         return {"ok": True}
 
@@ -2728,8 +3174,41 @@ class Server(ThreadingHTTPServer):
             super().handle_error(request, client_address)
 
 
-def main():
+_INSTANCE_MUTEX = None
+
+
+def _acquire_instance_mutex():
+    """同一个目录只允许一个服务实例（Windows 命名互斥量）。
+    两个进程同时监听同一个端口时，页面请求会随机落到不同进程，
+    任务和状态看起来时有时无；双击过快时最容易触发。"""
+    global _INSTANCE_MUTEX
+    if not IS_WINDOWS:
+        return True
+    try:
+        import ctypes
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateMutexW.argtypes = (ctypes.c_void_p, ctypes.c_bool, ctypes.c_wchar_p)
+        kernel32.CreateMutexW.restype = ctypes.c_void_p
+        kernel32.CloseHandle.argtypes = (ctypes.c_void_p,)
+        key = hashlib.sha256(str(ROOT_DIR).casefold().encode("utf-8")).hexdigest()[:32]
+        handle = kernel32.CreateMutexW(None, False, "Local\\VideoDownloaderServer-" + key)
+        if not handle:
+            return True
+        if ctypes.get_last_error() == 183:      # ERROR_ALREADY_EXISTS
+            kernel32.CloseHandle(handle)
+            return False
+        _INSTANCE_MUTEX = handle
+        return True
+    except Exception:
+        log("单实例检查失败，继续启动：" + traceback.format_exc())
+        return True
+
+
+def main(on_listen=None):
     setup_file_logging()
+    if not _acquire_instance_mutex():
+        log("已有下载器服务在运行，本次启动取消")
+        return
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     log("=" * 50)
     log("视频下载器启动")
@@ -2746,6 +3225,8 @@ def main():
     httpd = Server((HOST, port), Handler)
     url = f"http://{HOST}:{port}/"
     log(f"服务地址: {url}")
+    if on_listen:
+        on_listen(url)
 
     # AniCh 接口可用性探测放到后台线程，不会拖慢界面打开速度
     threading.Thread(target=anich_probe_loop, daemon=True).start()

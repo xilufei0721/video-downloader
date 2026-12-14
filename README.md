@@ -14,7 +14,15 @@
 
 新版右上角的「旧版传送门」可打开这三个独立界面，旧版右上角可点「进入新版」。AniCh 支持整季批量下载、自动选线和失败换线。
 
-## 运行要求
+## Windows 免安装版
+
+在 [GitHub Releases](https://github.com/xilufei0721/video-downloader/releases) 下载 `VideoDownloader-Windows-x64.zip`，解压后双击 **视频下载器.exe**。适用于 Windows 10 / 11 64 位，电脑无需安装 Python。首次联网启动会准备 [BBDown](https://github.com/nilaoda/BBDown/releases/tag/1.6.3)、[yt-dlp](https://github.com/yt-dlp/yt-dlp/releases/latest) 和 [FFmpeg](https://www.gyan.dev/ffmpeg/builds/)，完成后自动打开浏览器。
+
+工具存放在解压目录的 `tools/` 下，设置和历史记录在 `data/` 下，下载默认保存在 `下载的文件/`。需要关闭后台服务时，双击同目录的 **关闭下载器.cmd**。工具下载遇到网络问题时，关闭下载器后重新打开可补齐缺少的工具。
+
+从源码构建免安装 ZIP 时，用 Windows 64 位 Python 安装 PyInstaller，再在 PowerShell 7 中运行 `./build-portable.ps1`。输出位于 `dist/`。
+
+## 源码版运行要求
 
 - Windows 10 / 11
 - Python 3（**只用标准库，不需要 pip 安装任何依赖**）

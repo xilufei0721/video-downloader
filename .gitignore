@@ -7,6 +7,7 @@ app/日志/
 
 # 本机配置（含个人保存路径），首次运行会自动生成
 app/app.json
+app/app.json.bak*
 app/BBDown.data
 app/BBDownTV.data
 app/qrcode.png
@@ -17,6 +18,7 @@ app/_backup_*/
 _shots_*/
 _acl_report/
 _bbtest/
+/dist/
 __pycache__/
 *.pyc
 
