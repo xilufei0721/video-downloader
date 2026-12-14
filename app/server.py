@@ -14,26 +14,32 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import mimetypes
 import os
 import re
 import shlex
 import shutil
+import sqlite3
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 import webbrowser
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
+
+from download_history import DownloadHistory
 
 # ---------------------------------------------------------------- 路径常量
 
@@ -43,6 +49,7 @@ UI_DIR = APP_DIR / "ui"
 CONFIG_PATH = APP_DIR / "app.json"
 LOG_DIR = APP_DIR / "日志"
 SERVER_LOG = LOG_DIR / "server.log"
+HISTORY = DownloadHistory(APP_DIR / "download-history.sqlite3")
 DEFAULT_DOWNLOAD_DIR = ROOT_DIR / "下载的文件"
 DEFAULT_PORT = 8791
 
@@ -259,33 +266,37 @@ def bbdown_tv_data() -> Path:
     return bbdown_dir() / "BBDownTV.data"
 
 
-def bbdown_tv_logged_in() -> bool:
+BB_LOGIN_COMMANDS = {"tv": "logintv", "web": "login"}
+BB_LOGIN_LABELS = {"tv": "TV", "web": "网页"}
+
+
+def bbdown_credential_signature(mode: str):
+    """Only recognize credentials that the installed BBDown actually loads."""
+    path = bbdown_tv_data() if mode == "tv" else bbdown_dir() / "BBDown.data"
     try:
-        p = bbdown_tv_data()
-        return p.is_file() and p.stat().st_size > 5
+        with path.open(encoding="utf-8-sig", errors="ignore") as file:
+            content = file.read(16384)
+            info = os.fstat(file.fileno())
     except OSError:
-        return False
+        return None
+    pattern = (r"^access_token=([A-Za-z0-9_-]{16,})\s*$" if mode == "tv"
+               else r"(?:^|[;\r\n])\s*SESSDATA=([^;\s]{12,})(?=\s*(?:;|$))")
+    if re.search(pattern, content):
+        return info.st_mtime_ns, info.st_size
+    return None
+
+
+def bbdown_login_mode():
+    return next((mode for mode in BB_LOGIN_COMMANDS if bbdown_credential_signature(mode)), None)
 
 
 def bbdown_logged_in() -> bool:
-    for p in bbdown_data_paths():
-        try:
-            if p.is_file() and p.stat().st_size > 10:
-                # 只有 ticket 的残缺文件不算登录成功，必须有真正的会话字段
-                text = p.read_text(encoding="utf-8", errors="ignore")
-                if any(k in text for k in ("SESSDATA", "access_token", "DedeUserID")):
-                    return True
-        except OSError:
-            pass
-    return bbdown_tv_logged_in()
+    return bbdown_login_mode() is not None
 
 
 def login_token_hint() -> str:
     """登录数据文件的路径，便于排查。"""
-    for p in bbdown_data_paths():
-        if p.is_file():
-            return str(p)
-    if bbdown_tv_logged_in():
+    if bbdown_login_mode() == "tv":
         return str(bbdown_tv_data())
     return str(bbdown_dir() / "BBDown.data")
 
@@ -810,8 +821,13 @@ def anich_lines(bid, episode):
             skipped += 1
             continue
         caption = (item.get("caption") or "").strip()
+        parsed = urlparse(url)
+        # The signed query can change between search, download and retry.
+        identity = json.dumps([item.get("sort"), caption, item.get("type"),
+                               parsed.netloc.lower(), parsed.path], ensure_ascii=False)
         line = {
             "index": len(lines) + 1,
+            "key": hashlib.sha256(identity.encode("utf-8")).hexdigest(),
             "caption": caption,
             "quality": _anich_quality(caption),
             "type": (item.get("type") or "").strip(),
@@ -891,6 +907,11 @@ BBDOWN_QUALITY = {
     "480": "480P 清晰,360P 流畅",
     "360": "360P 流畅",
 }
+BBDOWN_API_FLAGS = {
+    "-tv": "TV", "--use-tv-api": "TV",
+    "-app": "APP", "--use-app-api": "APP",
+    "-intl": "INTL", "--use-intl-api": "INTL",
+}
 
 
 def ytdlp_format(quality: str) -> str:
@@ -909,12 +930,14 @@ def build_bbdown_cmd(job: dict):
     if FFMPEG:
         cmd += ["--ffmpeg-path", str(FFMPEG)]
 
-    extra = (job.get("extra") or "").strip()
-    extra_has_tv = "--use-tv-api" in extra
+    try:
+        extra = shlex.split(job.get("extra") or "", posix=True)
+    except ValueError as exc:
+        raise RuntimeError(f"附加参数格式不正确：{exc}") from exc
 
-    # 用 TV 端登录过的话，必须走 TV 接口才能拿到登录后的画质（1080P 等），
-    # 否则 BBDown 会按未登录处理、静默降级到 480P
-    if bbdown_tv_logged_in() and not extra_has_tv:
+    # TV tokens apply to TV requests. Paid course URLs are handled by the web API.
+    explicit_api = any(flag.split("=", 1)[0] in BBDOWN_API_FLAGS for flag in extra)
+    if not explicit_api and "/cheese/" not in job["url"].lower() and bbdown_login_mode() == "tv":
         cmd.append("--use-tv-api")
 
     if job.get("kind") == "audio":
@@ -931,12 +954,7 @@ def build_bbdown_cmd(job: dict):
     if page:
         cmd += ["-p", page]
 
-    extra = (job.get("extra") or "").strip()
-    if extra:
-        try:
-            cmd += shlex.split(extra, posix=True)
-        except ValueError as exc:
-            raise RuntimeError(f"附加参数格式不正确：{exc}")
+    cmd.extend(extra)
     return cmd
 
 
@@ -1014,6 +1032,7 @@ TASKS: list[dict] = []
 TASKS_LOCK = threading.Lock()
 NEXT_ID = [1]
 MAX_TASKS = 120
+FINISHED = frozenset(("done", "error", "canceled"))
 
 STATUS_TEXT = {
     "queued": "排队中",
@@ -1030,6 +1049,7 @@ STATUS_TEXT = {
 def new_task(url: str, engine: str, platform: str, opts: dict) -> dict:
     return {
         "id": f"t{NEXT_ID[0]}",
+        "historyId": uuid.uuid4().hex,
         "url": url,
         "engine": engine,
         "platform": platform,
@@ -1064,11 +1084,12 @@ def add_log(task: dict, line: str):
     task["log"].append(line)
 
 
-def task_public(task: dict) -> dict:
+def task_public(task: dict, include_log=True) -> dict:
     """任务的可序列化快照。调用方负责保证并发安全（不要在持锁时调用）。"""
     progress = task["progress"]
     if progress is not None:
         progress = round(max(0.0, min(100.0, progress)), 1)
+    opts = task["opts"]
     return {
         "id": task["id"],
         "url": task["url"],
@@ -1077,7 +1098,7 @@ def task_public(task: dict) -> dict:
         "title": task["title"],
         "status": task["status"],
         "statusText": STATUS_TEXT.get(task["status"], task["status"]),
-        "stage": task["stage"],
+        "stage": "正在取消" if task["cancel"] and task["status"] not in FINISHED else task["stage"],
         "progress": progress,
         "indeterminate": task["indeterminate"],
         "speed": task["speed"],
@@ -1085,10 +1106,30 @@ def task_public(task: dict) -> dict:
         "size": task["size"],
         "file": task["file"],
         "error": task["error"],
+        "dir": opts.get("dir", ""),
+        "quality": opts.get("quality", ""),
+        "biliApi": task.get("biliApi", ""),
+        "kind": opts.get("kind", ""),
+        "mp4Codec": opts.get("mp4_codec", ""),
+        "compatibleMp4": bool(opts.get("compatible_mp4")),
+        "caption": opts.get("caption", ""),
+        "cover": opts.get("cover", ""),
         "started": task["started"],
         "ended": task["ended"],
-        "log": list(task["log"])[-60:],
+        "log": list(task["log"])[-60:] if include_log else [],
     }
+
+
+def archive_task(task):
+    record = task_public(task, include_log=False)
+    record["historyId"] = task["historyId"]
+    record.pop("log", None)
+    record["options"] = dict(task["opts"])
+    if task["engine"] == "anich":
+        # Resolve a fresh episode URL on retry instead of storing a temporary CDN URL.
+        record["url"] = ""
+        record["options"].pop("url", None)
+    HISTORY.add(record)
 
 
 def find_task(tid: str):
@@ -1153,6 +1194,8 @@ RE_BB_PAGE_INFO = re.compile(r"-\s*P(\d+):\s*\[(\d+)\]\s*\[(.*?)\]\s*\[(.*?)\]")
 
 
 def parse_bbdown_line(task: dict, line: str):
+    if "互动视频" in line and "修改为默认下载" in line:
+        task["biliApi"] = "Web"
     m = RE_BB_TITLE.search(line)
     if m and not task["title"]:
         task["title"] = m.group(1).strip()
@@ -1204,6 +1247,7 @@ def run_bbdown(task: dict, job: dict):
     outdir = Path(job["dir"])
     outdir.mkdir(parents=True, exist_ok=True)
     cmd = build_bbdown_cmd(job)
+    task["biliApi"] = next((BBDOWN_API_FLAGS[arg] for arg in cmd[2:] if arg in BBDOWN_API_FLAGS), "Web")
 
     task["status"] = "parsing"
     task["stage"] = "启动 BBDown"
@@ -1250,8 +1294,8 @@ def run_bbdown(task: dict, job: dict):
             task["size"] = human_size(out.stat().st_size)
         task["progress"] = 100.0
         task["indeterminate"] = False
-        task["status"] = "done"
-        task["stage"] = "已完成"
+        task["status"] = "converting" if job.get("_prepare_mp4") else "done"
+        task["stage"] = "准备输出 MP4" if job.get("_prepare_mp4") else "已完成"
 
 
 # ---------------------------------------------------------------- yt-dlp 执行
@@ -1393,8 +1437,8 @@ def run_ytdlp(task: dict, job: dict):
             pass
     task["progress"] = 100.0
     task["indeterminate"] = False
-    task["status"] = "done"
-    task["stage"] = "已完成"
+    task["status"] = "converting" if job.get("_prepare_mp4") else "done"
+    task["stage"] = "准备输出 MP4" if job.get("_prepare_mp4") else "已完成"
 
 
 # ---------------------------------------------------------------- AniCh 下载执行
@@ -1440,7 +1484,7 @@ def run_anich_direct(task, job):
     url = job["url"]
     outdir = _anich_output_dir(job)
     out_path = outdir / (_anich_safe_name(_anich_episode_label(job), "视频") + ".mp4")
-    tmp_path = str(out_path) + ".part"
+    tmp_path = str(out_path) + "." + task["historyId"] + ".part"
 
     task["status"] = "downloading"
     task["stage"] = "连接线路"
@@ -1486,6 +1530,8 @@ def run_anich_direct(task, job):
                         else:
                             task["indeterminate"] = True
                             task["stage"] = f"下载中 {human_size(done)}"
+        if task["cancel"]:
+            raise RuntimeError("已取消")
         os.replace(tmp_path, out_path)
     except Exception:
         try:
@@ -1503,8 +1549,8 @@ def run_anich_direct(task, job):
     task["eta"] = ""
     task["progress"] = 100.0
     task["indeterminate"] = False
-    task["status"] = "done"
-    task["stage"] = "已完成"
+    task["status"] = "converting" if job.get("_prepare_mp4") else "done"
+    task["stage"] = "准备输出 MP4" if job.get("_prepare_mp4") else "已完成"
 
 
 def run_anich_hls(task, job):
@@ -1598,8 +1644,8 @@ def run_anich_hls(task, job):
             pass
     task["progress"] = 100.0
     task["indeterminate"] = False
-    task["status"] = "done"
-    task["stage"] = "已完成"
+    task["status"] = "converting" if job.get("_prepare_mp4") else "done"
+    task["stage"] = "准备输出 MP4" if job.get("_prepare_mp4") else "已完成"
 
 
 def _anich_run_one(task, job, line):
@@ -1620,6 +1666,17 @@ def run_anich(task, job):
     1) 没带线路地址的（整季 / 多集下载）自动挑一条；
     2) 下载失败时自动换下一条线路重试（最多 3 条），别让一条坏线路直接报废整个任务。
     """
+    if job.get("lineKey"):
+        task.update(status="parsing", stage="读取指定线路", indeterminate=True)
+        data = anich_lines(job["id"], job["episode"])
+        match = next((line for line in data["lines"] if line["key"] == job["lineKey"]), None)
+        if match is None:
+            raise RuntimeError("指定线路已变化或下线，请返回番剧页重新选择")
+        if task["cancel"]:
+            raise RuntimeError("已取消")
+        _anich_run_one(task, job, match)
+        return
+
     job = dict(job)
     candidates = []
     if job.get("url"):
@@ -1634,7 +1691,8 @@ def run_anich(task, job):
     # 从接口再拿这一集的线路做备用候选（接口结果有缓存，很快，不会再请求一次）
     try:
         data = anich_lines(job.get("id"), job.get("episode"))
-        for line in sorted(data["lines"], key=lambda item: item["score"], reverse=True):
+        preferred = job.get("lineIndex")
+        for line in sorted(data["lines"], key=lambda item: (item["index"] == preferred, item["score"]), reverse=True):
             if any(c.get("url") == line["url"] for c in candidates):
                 continue
             candidates.append(line)
@@ -1699,6 +1757,137 @@ def create_anich_tasks(jobs):
 
 # ---------------------------------------------------------------- 任务线程
 
+MP4_ENCODERS = {
+    "h264": ("-c:v", "libx264", "-preset", "fast", "-crf", "20", "-pix_fmt", "yuv420p"),
+    "hevc": ("-c:v", "libx265", "-preset", "fast", "-crf", "24", "-tag:v", "hvc1"),
+    "av1": ("-c:v", "libsvtav1", "-preset", "8", "-crf", "32"),
+}
+MP4_INPUTS = {".mp4", ".mkv", ".flv", ".ts", ".mov", ".webm", ".m4v", ".avi"}
+
+
+def publish_media(source: Path, directory: Path, name: str) -> Path:
+    """Reserve a fresh output name before moving the finished file into place."""
+    stem = Path(name).stem
+    for copy in range(1000):
+        target = directory / (name if copy == 0 else f"{stem} ({copy + 1}).mp4")
+        try:
+            with target.open("xb"):
+                pass
+        except FileExistsError:
+            continue
+        try:
+            source.replace(target)
+        except OSError:
+            target.unlink(missing_ok=True)
+            raise
+        return target
+    raise RuntimeError("存在过多同名视频，无法保存")
+
+
+def convert_mp4(task: dict, source: Path, target: Path, codec: str, *, compatible=False):
+    encoding = MP4_ENCODERS.get(codec, ("-c:v", "copy"))
+    audio = "copy" if codec == "copy" else "aac"
+    playback_limits = [
+        "-vf", "scale='min(1920,iw)':'min(1080,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2",
+        "-fpsmax", "30", "-profile:v", "high", "-level:v", "4.1",
+        "-ac", "2", "-b:a", "160k",
+    ] if compatible else []
+    cmd = [str(FFMPEG), "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+           "-i", str(source), "-map", "0:V:0", "-map", "0:a?",
+           *encoding, "-c:a", audio, *playback_limits, "-movflags", "+faststart", str(target)]
+    proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                            stdin=subprocess.DEVNULL, creationflags=CREATE_NO_WINDOW)
+    task["proc"] = proc
+    if task["cancel"]:
+        kill_process(proc)
+    _, error = proc.communicate()
+    task["proc"] = None
+    if task["cancel"]:
+        raise RuntimeError("已取消")
+    if proc.returncode != 0:
+        detail = error.decode("utf-8", errors="replace").strip()
+        message = "无法保留源编码封装为 MP4，可改选 H.264" if codec == "copy" else "MP4 转码失败"
+        raise RuntimeError(f"{message}：{detail[-350:]}")
+
+
+def run_mp4_download(task, job, download):
+    directory = Path(job["dir"])
+    directory.mkdir(parents=True, exist_ok=True)
+    codec = job["mp4_codec"]
+    with tempfile.TemporaryDirectory(prefix=".mp4-", dir=directory) as temp:
+        work = Path(temp)
+        source_dir = work / "source"
+        download(task, {**job, "dir": str(source_dir), "container": "auto", "_prepare_mp4": True})
+        # Paths reported by the downloader are temporary until the final file is moved.
+        task["file"] = ""
+        if task["cancel"]:
+            return
+        sources = sorted(p for p in source_dir.rglob("*") if p.suffix.lower() in MP4_INPUTS and p.is_file())
+        if not sources:
+            raise RuntimeError("下载结束，但没有找到可输出的视频")
+        stage = "正在转换为兼容 MP4" if job.get("compatible_mp4") else (
+            "封装 MP4" if codec == "copy" else f"正在转码为 {codec.upper()}")
+        task.update(status="converting", stage=stage,
+                    speed="", eta="", indeterminate=True)
+        outputs = []
+        for index, source in enumerate(sources):
+            if task["cancel"]:
+                return
+            prepared = source
+            if codec != "copy" or source.suffix.lower() != ".mp4":
+                if not FFMPEG:
+                    raise RuntimeError("输出此 MP4 需要安装 ffmpeg")
+                prepared = work / f"{index}.mp4"
+                convert_mp4(task, source, prepared, codec, compatible=job.get("compatible_mp4", False))
+            target_dir = directory / source.relative_to(source_dir).parent
+            outputs.append((prepared, target_dir, source.stem + ".mp4"))
+        if task["cancel"]:
+            return
+        for prepared, target_dir, name in outputs:
+            if task["cancel"]:
+                return
+            target_dir.mkdir(parents=True, exist_ok=True)
+            task["file"] = str(publish_media(prepared, target_dir, name))
+        task.update(status="done", stage="已完成", progress=100.0, indeterminate=False,
+                    size=human_size(Path(task["file"]).stat().st_size))
+
+
+def run_local_conversion(task, job):
+    source = Path(job["inputFile"])
+    if not source.is_file():
+        raise RuntimeError("找不到原视频，可能已移动或删除")
+    if not FFMPEG:
+        raise RuntimeError("转换视频需要安装 ffmpeg")
+    directory = source.parent
+    task.update(status="converting", stage="正在转换为兼容 MP4", indeterminate=True)
+    with tempfile.TemporaryDirectory(prefix=".mp4-", dir=directory) as temp:
+        converted = Path(temp) / "video.mp4"
+        convert_mp4(task, source, converted, "h264", compatible=True)
+        if task["cancel"]:
+            return
+        output = publish_media(converted, directory, source.stem + "_windows.mp4")
+        task.update(status="done", stage="已完成", progress=100.0, indeterminate=False,
+                    file=str(output), size=human_size(output.stat().st_size))
+
+
+def queue_local_conversions(paths):
+    created = []
+    with TASKS_LOCK:
+        for source in paths:
+            options = {"dir": str(source.parent), "inputFile": str(source),
+                       "mp4_codec": "h264", "compatible_mp4": True}
+            task = new_task("", "ffmpeg", "local", options)
+            task["title"] = source.name
+            NEXT_ID[0] += 1
+            TASKS.append(task)
+            created.append(task["id"])
+    if created:
+        def run_batch():
+            for tid in created:
+                run_task(tid)
+        threading.Thread(target=run_batch, daemon=True).start()
+    return created
+
 
 def run_task(tid: str):
     task = find_task(tid)
@@ -1708,13 +1897,15 @@ def run_task(tid: str):
     job = dict(task["opts"])
     job["url"] = task["url"]
     try:
+        if task["cancel"]:
+            return
         task["started"] = time.time()
-        if task["engine"] == "bbdown":
-            run_bbdown(task, job)
-        elif task["engine"] == "anich":
-            run_anich(task, job)
+        download = {"bbdown": run_bbdown, "anich": run_anich,
+                    "ytdlp": run_ytdlp, "ffmpeg": run_local_conversion}[task["engine"]]
+        if task["engine"] != "ffmpeg" and job.get("mp4_codec") and job.get("kind") != "audio":
+            run_mp4_download(task, job, download)
         else:
-            run_ytdlp(task, job)
+            download(task, job)
     except Exception as exc:
         if task["cancel"]:
             task["status"] = "canceled"
@@ -1725,8 +1916,15 @@ def run_task(tid: str):
             task["error"] = str(exc)[:500]
             add_log(task, f"✖ {exc}")
     finally:
-        task["ended"] = time.time()
-        task["proc"] = None
+        with TASKS_LOCK:
+            if task["cancel"] and task["status"] != "done":
+                task["status"], task["stage"] = "canceled", "已取消"
+            task["ended"] = time.time()
+            task["proc"] = None
+        try:
+            archive_task(task)
+        except (OSError, sqlite3.Error) as exc:
+            log(f"保存下载历史失败：{exc}")
         log(f"任务 {tid} 结束: {task['status']} {task['title'][:40]}")
 
 
@@ -1769,23 +1967,24 @@ class LoginManager:
         self.proc = None
         self.active = False
         self.message = ""
+        self.scan_mode = "tv"
         self.qrcode_path = bbdown_dir() / "qrcode.png"
         self.started_at = 0.0
 
-    def start(self):
+    def start(self, mode="tv"):
         with self.lock:
+            if not isinstance(mode, str) or mode not in BB_LOGIN_COMMANDS:
+                return False, "登录方式无效"
             if not BB_DOWN:
                 self.message = "找不到 BBDown.exe"
                 return False, self.message
             self.stop_locked()
+            self.scan_mode = mode
+            before = bbdown_credential_signature(mode)
             try:
-                if self.qrcode_path.is_file():
-                    self.qrcode_path.unlink()
-            except OSError:
-                pass
-            try:
+                self.qrcode_path.unlink(missing_ok=True)
                 self.proc = subprocess.Popen(
-                    [str(BB_DOWN), "login"],
+                    [str(BB_DOWN), BB_LOGIN_COMMANDS[mode]],
                     cwd=str(BB_DOWN.parent),
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                     stdin=subprocess.DEVNULL,
@@ -1794,9 +1993,9 @@ class LoginManager:
                 self.message = f"启动登录失败：{exc}"
                 return False, self.message
             self.active = True
-            self.message = "正在获取二维码…"
+            self.message = f"正在获取 {BB_LOGIN_LABELS[mode]} 二维码…"
             self.started_at = time.time()
-            threading.Thread(target=self._watch, daemon=True).start()
+            threading.Thread(target=self._watch, args=(self.proc, mode, before), daemon=True).start()
             return True, self.message
 
     def stop_locked(self):
@@ -1807,60 +2006,58 @@ class LoginManager:
 
     def cancel(self):
         with self.lock:
-            self.stop_locked()
-            self.message = "已取消登录"
-            try:
-                if self.qrcode_path.is_file():
-                    self.qrcode_path.unlink()
-            except OSError:
-                pass
+            self.cancel_locked()
 
-    def _watch(self):
-        proc = self.proc
+    def cancel_locked(self):
+        self.stop_locked()
+        self.message = "已取消登录"
+        try:
+            self.qrcode_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    def _watch(self, proc, mode, before):
         while True:
             time.sleep(1.0)
-            if proc is None:
-                return
-            if bbdown_logged_in():
-                with self.lock:
-                    self.message = "登录成功"
-                    self.active = False
-                    self.stop_locked()
-                return
-            if proc.poll() is not None:
-                with self.lock:
-                    if bbdown_logged_in():
-                        self.message = "登录成功"
+            with self.lock:
+                if proc is not self.proc:
+                    return
+                if proc.poll() is not None:
+                    after = bbdown_credential_signature(mode)
+                    if after and after != before:
+                        self.message = f"{BB_LOGIN_LABELS[mode]} 扫码登录成功"
+                    elif mode == "web":
+                        self.message = "网页扫码未写入可用登录凭证，请改用 TV 扫码"
                     else:
-                        self.message = "登录窗口已关闭，未检测到登录信息"
+                        self.message = "未收到新的 TV 登录凭证。请重取二维码，并在手机上确认登录"
                     self.active = False
                     self.proc = None
-                return
-            elapsed = time.time() - self.started_at
-            if elapsed > 300:
-                with self.lock:
+                    return
+                if time.time() - self.started_at > 300:
                     self.message = "二维码已超时，请重新点「登录」"
                     self.stop_locked()
-                return
-            with self.lock:
+                    return
                 if self.qrcode_path.is_file() and self.message.startswith("正在获取"):
-                    self.message = "请用哔哩哔哩手机 App 扫码登录"
+                    self.message = f"请用哔哩哔哩 App 扫描 {BB_LOGIN_LABELS[mode]} 二维码，并在手机上确认"
 
     def state(self):
         with self.lock:
-            has_qr = self.qrcode_path.is_file()
+            has_qr = self.active and self.qrcode_path.is_file()
             qr_ts = 0.0
             if has_qr:
                 try:
                     qr_ts = self.qrcode_path.stat().st_mtime
                 except OSError:
                     has_qr = False
+            mode = bbdown_login_mode()
             return {
                 "active": self.active,
-                "hasQr": has_qr and self.active,
+                "hasQr": has_qr,
                 "qrTime": qr_ts,
                 "message": self.message,
-                "loggedIn": bbdown_logged_in(),
+                "loggedIn": mode is not None,
+                "credentialMode": mode,
+                "scanMode": self.scan_mode,
             }
 
 
@@ -1914,6 +2111,35 @@ def choose_directory(initial: str) -> str:
         return ""
 
 
+def choose_video_files(initial: str):
+    start = Path(initial) if initial else DEFAULT_DOWNLOAD_DIR
+    script = """
+import json
+import sys
+import tkinter as tk
+from tkinter import filedialog
+
+root = tk.Tk()
+root.withdraw()
+root.attributes("-topmost", True)
+paths = filedialog.askopenfilenames(
+    parent=root, initialdir=sys.argv[1], title="选择要转成兼容 MP4 的视频",
+    filetypes=[("视频文件", sys.argv[2]), ("所有文件", "*.*")],
+)
+root.destroy()
+print(json.dumps(list(paths)))
+"""
+    patterns = " ".join("*" + suffix for suffix in sorted(MP4_INPUTS))
+    result = subprocess.run(
+        [sys.executable, "-c", script, str(start if start.is_dir() else Path.home()), patterns],
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+        timeout=300, creationflags=CREATE_NO_WINDOW,
+    )
+    if result.returncode:
+        raise RuntimeError("无法打开本地视频选择窗口")
+    return [Path(name) for name in json.loads(result.stdout)]
+
+
 def browsers_installed():
     found = []
     candidates = {
@@ -1940,18 +2166,15 @@ def page_options() -> dict:
     """每个界面各自记住自己的选项，避免互相污染。"""
     root = CONFIG.get("options")
     if not isinstance(root, dict):
-        return {"bbdown": {}, "ytdlp": {}, "anich": {}}
-    return {
-        "bbdown": root.get("bbdown") or {},
-        "ytdlp": root.get("ytdlp") or {},
-        "anich": root.get("anich") or {},
-    }
+        root = {}
+    return {name: root.get(name) or {} for name in ("bbdown", "ytdlp", "anich", "silver")}
 
 
 def ui_version() -> str:
     """界面文件的版本标记。文件一改，浏览器就能知道要刷新。"""
     stamp = 0
-    for rel in ("ui/bili.html", "ui/general.html", "ui/anich.html",
+    for rel in ("ui/silver.html", "ui/assets/silver.css", "ui/assets/silver.js", "ui/assets/silver-motion.js",
+                "ui/bili.html", "ui/general.html", "ui/anich.html",
                 "ui/assets/app.css", "ui/assets/app.js"):
         try:
             stamp = max(stamp, int((APP_DIR / rel).stat().st_mtime))
@@ -1960,10 +2183,12 @@ def ui_version() -> str:
     return str(stamp)
 
 
-def build_state() -> dict:
+def build_state(compact=False) -> dict:
     with TASKS_LOCK:
-        snapshot = list(TASKS[-60:])
-    tasks = [task_public(t) for t in snapshot]
+        snapshot = ([task for i, task in enumerate(TASKS)
+                     if i >= len(TASKS) - 60 or task["status"] not in FINISHED]
+                    if compact else list(TASKS[-60:]))
+    tasks = [task_public(t, include_log=not compact) for t in snapshot]
     tasks.reverse()  # 最新任务排前面
     with STATE_LOCK:
         return {
@@ -2000,7 +2225,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _host_ok(self) -> bool:
         host = (self.headers.get("Host") or "").lower()
-        return host.startswith("127.0.0.1") or host.startswith("localhost")
+        return bool(re.fullmatch(r"(?:127\.0\.0\.1|localhost)(?::[0-9]{1,5})?", host))
 
     def _send(self, code: int, body: bytes, ctype: str):
         try:
@@ -2010,7 +2235,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(body)
-        except (BrokenPipeError, ConnectionResetError):
+        except ConnectionError:
             pass
 
     def _json(self, data, code: int = 200):
@@ -2038,7 +2263,10 @@ class Handler(BaseHTTPRequestHandler):
         path = parsed.path
         query = parse_qs(parsed.query)
 
-        if path in ("/", "/index.html", "/bili", "/bilibili"):
+        if path in ("/", "/index.html"):
+            self._serve_static("silver.html")
+            return
+        if path in ("/bili", "/bilibili"):
             self._serve_static("bili.html")
             return
         if path in ("/general", "/ytdlp"):
@@ -2054,10 +2282,29 @@ class Handler(BaseHTTPRequestHandler):
             self._send(204, b"", "image/x-icon")
             return
         if path == "/api/state":
-            self._json(build_state())
+            self._json(build_state(compact=query.get("compact") == ["1"]))
+            return
+        if path == "/api/history":
+            status = (query.get("status") or [""])[0]
+            if status and status not in FINISHED:
+                self._json({"ok": False, "error": "历史记录状态无效"}, 400)
+                return
+            limit = min(60, max(1, _anich_int((query.get("limit") or ["12"])[0]) or 12))
+            offset = min(2147483647, max(0, _anich_int((query.get("offset") or ["0"])[0]) or 0))
+            try:
+                records, count, total = HISTORY.list(status, limit, offset)
+                for record in records:
+                    record.pop("options", None)
+                self._json({"ok": True, "items": records, "count": count, "total": total})
+            except (OSError, sqlite3.Error) as exc:
+                log(f"读取下载历史失败：{exc}")
+                self._json({"ok": False, "error": "无法读取下载历史"}, 500)
             return
         if path == "/api/qrcode.png":
             self._serve_qrcode()
+            return
+        if path == "/api/login/state":
+            self._json({"ok": True, **LOGIN.state()})
             return
         if path == "/api/task/log":
             tid = (query.get("id") or [""])[0]
@@ -2125,12 +2372,15 @@ class Handler(BaseHTTPRequestHandler):
         self._send(200, body, ctype)
 
     def _serve_qrcode(self):
-        p = LOGIN.qrcode_path
         try:
-            if not p.is_file():
+            with LOGIN.lock:
+                body = LOGIN.qrcode_path.read_bytes() if LOGIN.active else None
+            if not body:
                 self._json({"ok": False, "error": "还没有二维码"}, 404)
                 return
-            body = p.read_bytes()
+        except FileNotFoundError:
+            self._json({"ok": False, "error": "还没有二维码"}, 404)
+            return
         except OSError:
             self._json({"ok": False, "error": "读取二维码失败"}, 500)
             return
@@ -2139,7 +2389,9 @@ class Handler(BaseHTTPRequestHandler):
     # ---------------- POST
 
     def do_POST(self):
-        if not self._host_ok():
+        origin = self.headers.get("Origin")
+        if (not self._host_ok() or self.headers.get("Sec-Fetch-Site") == "cross-site"
+                or origin and origin.lower() != "http://" + self.headers["Host"].lower()):
             self._json({"ok": False, "error": "forbidden"}, 403)
             return
         path = urlparse(self.path).path
@@ -2152,14 +2404,35 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(self.handle_cancel(data))
             elif path == "/api/retry":
                 self._json(self.handle_retry(data))
+            elif path == "/api/history/retry":
+                record = HISTORY.get(str(data.get("id") or ""))
+                if not record:
+                    self._json({"ok": False, "error": "历史记录不存在"}, 404)
+                else:
+                    self._json(self.retry_task(record, record["options"], force_new=True))
+            elif path == "/api/history/delete":
+                record_id = data.get("id")
+                if data.get("all") is True:
+                    self._json({"ok": True, "count": HISTORY.remove(None)})
+                elif isinstance(record_id, str) and record_id:
+                    self._json({"ok": True, "count": HISTORY.remove(record_id)})
+                else:
+                    self._json({"ok": False, "error": "请选择要删除的历史记录"}, 400)
+            elif path == "/api/history/open":
+                record = HISTORY.get(str(data.get("id") or ""))
+                target = (record.get("file") or record.get("dir")) if record else ""
+                self._json({"ok": True} if target and open_path(target, select=bool(record.get("file")))
+                           else {"ok": False, "error": "文件或文件夹已不存在"})
             elif path == "/api/clear":
                 self._json(self.handle_clear(data))
             elif path == "/api/open":
                 self._json(self.handle_open(data))
             elif path == "/api/choose-dir":
                 self._json(self.handle_choose_dir(data))
+            elif path == "/api/convert-local":
+                self._json(self.handle_local_conversion(data))
             elif path == "/api/login/start":
-                ok, msg = LOGIN.start()
+                ok, msg = LOGIN.start(data.get("mode", "tv"))
                 TOOL_VERSIONS.pop("bbdown", None)
                 self._json({"ok": ok, "message": msg})
             elif path == "/api/login/cancel":
@@ -2212,9 +2485,19 @@ class Handler(BaseHTTPRequestHandler):
             "extra": (data.get("extra") or "").strip(),
             "no_playlist": bool(data.get("noPlaylist")),
         }
+        compatible = data.get("compatibleMp4") is True and options["kind"] == "video"
+        if compatible:
+            options.update(container="mp4", compatible_mp4=True)
+        mp4_codec = "h264" if compatible else data.get("mp4Codec")
+        if options["kind"] != "audio" and options["container"] == "mp4" and mp4_codec is not None:
+            if not isinstance(mp4_codec, str) or mp4_codec not in ("copy", *MP4_ENCODERS):
+                return {"ok": False, "error": "MP4 视频编码无效"}
+            if mp4_codec != "copy" and not FFMPEG:
+                return {"ok": False, "error": "选择此编码需要安装 ffmpeg"}
+            options["mp4_codec"] = mp4_codec
         # 保存为下次默认（每个界面分开记）
         source = data.get("source") or "bbdown"
-        if source not in ("bbdown", "ytdlp", "anich"):
+        if source not in ("bbdown", "ytdlp", "anich", "silver"):
             source = "bbdown"
         try:
             Path(options["dir"]).mkdir(parents=True, exist_ok=True)
@@ -2224,7 +2507,7 @@ class Handler(BaseHTTPRequestHandler):
         root = CONFIG.get("options")
         if not isinstance(root, dict):
             root = {}
-        if not any(k in root for k in ("bbdown", "ytdlp", "anich")):
+        if not any(k in root for k in ("bbdown", "ytdlp", "anich", "silver")):
             root = {"bbdown": {}, "ytdlp": {}, "anich": {}}
         root[source] = options
         CONFIG["options"] = root
@@ -2240,7 +2523,11 @@ class Handler(BaseHTTPRequestHandler):
         bid = _anich_int(data.get("id"))
         if bid is None:
             return {"ok": False, "error": "番剧 ID 无效"}
+        compatible = data.get("compatibleMp4") is True
+        if compatible and not FFMPEG:
+            return {"ok": False, "error": "兼容 MP4 需要安装 ffmpeg"}
         series_title = (data.get("title") or "").strip() or f"番剧 {bid}"
+        cover = str(data.get("cover") or "").strip()[:2048]
         root = (data.get("dir") or CONFIG.get("download_dir") or str(DEFAULT_DOWNLOAD_DIR)).strip()
         try:
             Path(root).mkdir(parents=True, exist_ok=True)
@@ -2261,6 +2548,9 @@ class Handler(BaseHTTPRequestHandler):
             url = str(pick.get("url") or "").strip()
             if url and not _anich_is_video_url(url):
                 return {"ok": False, "error": "所选线路地址无效，请重新选择线路"}
+            line_key = str(pick.get("lineKey") or "")
+            if line_key and not re.fullmatch(r"[0-9a-f]{64}", line_key):
+                return {"ok": False, "error": "线路标识无效，请重新选择线路"}
             ep_title = str(pick.get("epTitle") or "").strip()
             kind = str(pick.get("kind") or "").strip()
             if not kind:
@@ -2273,10 +2563,15 @@ class Handler(BaseHTTPRequestHandler):
                 "epTitle": ep_title,
                 "url": url,
                 "caption": str(pick.get("caption") or "").strip(),
+                "lineIndex": _anich_int(pick.get("index")),
+                "lineKey": line_key,
+                "cover": cover,
                 "kind": kind,
                 "dir": root,
                 "taskTitle": f"{series_title} · {label}",
             })
+            if compatible:
+                jobs[-1].update(mp4_codec="h264", compatible_mp4=True)
         if not jobs:
             return {"ok": False, "error": "没有有效的集数"}
 
@@ -2284,9 +2579,9 @@ class Handler(BaseHTTPRequestHandler):
         opts_root = CONFIG.get("options")
         if not isinstance(opts_root, dict):
             opts_root = {}
-        if not any(k in opts_root for k in ("bbdown", "ytdlp", "anich")):
+        if not any(k in opts_root for k in ("bbdown", "ytdlp", "anich", "silver")):
             opts_root = {"bbdown": {}, "ytdlp": {}, "anich": {}}
-        opts_root["anich"] = {"dir": root}
+        opts_root["anich"] = {"dir": root, "compatible_mp4": compatible}
         CONFIG["options"] = opts_root
         CONFIG["download_dir"] = root
         save_config()
@@ -2298,31 +2593,47 @@ class Handler(BaseHTTPRequestHandler):
         tid = data.get("id", "")
         if tid == "all":
             for t in list(TASKS):
-                if t["status"] in ("queued", "parsing", "downloading", "converting", "merging"):
-                    t["cancel"] = True
-                    kill_process(t.get("proc"))
-                    t["status"] = "canceled"
-                    t["stage"] = "已取消"
+                self.cancel_task(t)
             return {"ok": True}
         task = find_task(tid)
         if not task:
             return {"ok": False, "error": "任务不存在"}
-        task["cancel"] = True
-        kill_process(task.get("proc"))
-        if task["status"] not in ("done", "error"):
-            task["status"] = "canceled"
-            task["stage"] = "已取消"
+        self.cancel_task(task)
         return {"ok": True}
+
+    @staticmethod
+    def cancel_task(task):
+        with TASKS_LOCK:
+            if task["status"] in FINISHED or task["cancel"]:
+                return
+            task["cancel"] = True
+            task["stage"] = "正在取消"
+            proc = task.get("proc")
+        kill_process(proc)
 
     def handle_retry(self, data: dict):
         task = find_task(data.get("id", ""))
         if not task:
             return {"ok": False, "error": "任务不存在"}
+        return self.retry_task(task, task["opts"])
+
+    @staticmethod
+    def retry_task(task, options, force_new=False):
+        options = dict(options)
+        if force_new and task["engine"] != "ffmpeg":
+            # Use a fresh directory when a successful download already exists.
+            # The original output and concurrent retries can then coexist.
+            if task["status"] == "done" or task.get("file"):
+                target = Path(options.get("originalDir") or options["dir"])
+                target.mkdir(parents=True, exist_ok=True)
+                output = Path(tempfile.mkdtemp(prefix="重新下载-", dir=target))
+                options.update(dir=str(output), originalDir=str(target))
         with TASKS_LOCK:
             tid = f"t{NEXT_ID[0]}"
             NEXT_ID[0] += 1
-            fresh = new_task(task["url"], task["engine"], task["platform"], task["opts"])
+            fresh = new_task(task["url"], task["engine"], task["platform"], options)
             fresh["id"] = tid
+            fresh["title"] = task["title"]
             TASKS.append(fresh)
         threading.Thread(target=run_task, args=(tid,), daemon=True).start()
         return {"ok": True, "id": tid}
@@ -2354,18 +2665,34 @@ class Handler(BaseHTTPRequestHandler):
         chosen = choose_directory(current)
         return {"ok": True, "path": chosen}
 
+    def handle_local_conversion(self, data: dict):
+        if not FFMPEG:
+            return {"ok": False, "error": "转换本地视频需要安装 ffmpeg"}
+        paths = choose_video_files(str(data.get("current") or CONFIG.get("download_dir") or ""))
+        if any(not path.is_file() or path.suffix.lower() not in MP4_INPUTS for path in paths):
+            return {"ok": False, "error": "请选择可读取的 MP4、MKV、WebM 或其他支持的视频文件"}
+        ids = queue_local_conversions(dict.fromkeys(paths))
+        return {"ok": True, "count": len(ids), "ids": ids}
+
     def handle_logout(self):
         removed = []
-        LOGIN.cancel()
-        for p in bbdown_data_paths():
-            try:
-                if p.is_file():
+        with LOGIN.lock:
+            LOGIN.cancel_locked()
+            paths = {*bbdown_data_paths(), bbdown_tv_data(), APP_DIR / "BBDownTV.data"}
+            for p in paths:
+                try:
                     p.unlink()
                     removed.append(str(p))
-            except OSError:
-                pass
+                except FileNotFoundError:
+                    continue
+                except OSError:
+                    log(f"退出登录时无法删除 {p.name}")
+            if bbdown_logged_in():
+                LOGIN.message = "退出失败，BBDown 的登录凭证仍被占用或无法移除"
+                return {"ok": False, "error": LOGIN.message}
+            LOGIN.message = "已退出登录"
         TOOL_VERSIONS.pop("bbdown", None)
-        return {"ok": True, "removed": removed}
+        return {"ok": True, "loggedIn": False, "removed": removed}
 
     def handle_settings(self, data: dict):
         if "downloadDir" in data:
@@ -2395,6 +2722,10 @@ def pick_port(start: int = DEFAULT_PORT, tries: int = 20) -> int:
 class Server(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
+
+    def handle_error(self, request, client_address):
+        if not isinstance(sys.exc_info()[1], ConnectionError):
+            super().handle_error(request, client_address)
 
 
 def main():

@@ -10,6 +10,7 @@ app/app.json
 app/BBDown.data
 app/BBDownTV.data
 app/qrcode.png
+app/download-history.sqlite3*
 
 # 备份与验证产物
 app/_backup_*/

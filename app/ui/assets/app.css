@@ -178,6 +178,18 @@ a{color:inherit}
   white-space:nowrap;
 }
 .tool-badge b{color:var(--ink-2);font-weight:600;font-family:var(--mono);font-size:12px}
+.new-version-link{
+  display:inline-flex;align-items:center;justify-content:center;gap:6px;flex:none;
+  height:32px;padding:0 10px;border:1px solid transparent;border-radius:var(--r-pill);
+  color:var(--ink-2);font-size:12px;font-weight:600;text-decoration:none;white-space:nowrap;
+  transition:border-color .18s,background .18s,color .18s;
+}
+.new-version-link svg{
+  width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.75;
+  stroke-linecap:round;stroke-linejoin:round;
+}
+.new-version-link:hover{border-color:var(--line-strong);background:rgba(255,255,255,.75);color:var(--ink)}
+.new-version-link:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .status-dot{
   width:8px;height:8px;border-radius:50%;background:var(--ok);
   box-shadow:0 0 0 3px var(--ok-soft);
@@ -894,6 +906,10 @@ details.advanced[open] summary svg{transform:rotate(90deg)}
 .tasks-head button{flex:0 0 auto}
 
 /* ---------------- 响应式 ---------------- */
+@media (max-width:930px){
+  .topbar-inner{gap:8px}
+  .tool-badge{display:none}
+}
 @media (max-width:760px){
   :root{--page-side:10px;--card-pad-y:16px;--card-pad-x:16px}
   .topbar{top:8px;border-radius:var(--r-m)}
@@ -904,6 +920,8 @@ details.advanced[open] summary svg{transform:rotate(90deg)}
   .tabs{margin-left:0;flex:0 1 auto;min-width:0;overflow-x:auto;scrollbar-width:none}
   .tabs::-webkit-scrollbar{display:none}
   .tab{padding:0 10px;font-size:12px}
+  .new-version-link{width:32px;padding:0}
+  .new-version-link span{display:none}
   /* 窄屏隐藏登录按钮，否则 B 站页会挤压导航标签宽度，切页面时导航栏会变宽变窄 */
   .login-chip{display:none}
   .options-grid{grid-template-columns:1fr}
@@ -913,7 +931,6 @@ details.advanced[open] summary svg{transform:rotate(90deg)}
   .task{grid-template-columns:3px 1fr}
   .task-actions{padding:0 12px 10px;justify-content:flex-end}
   .task-body{padding:12px 13px 10px}
-  .tool-badge{display:none}
   .anime-grid{grid-template-columns:repeat(auto-fill,minmax(124px,1fr));gap:11px}
   .input-card,.detail-card{padding:var(--card-pad-y) var(--card-pad-x)}
   .detail-cover{flex:0 0 84px;width:84px}

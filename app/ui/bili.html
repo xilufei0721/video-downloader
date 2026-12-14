@@ -28,6 +28,10 @@
       <span class="pt"></span><span id="loginChipText">未登录</span>
     </button>
     <span class="status-dot" id="serverDot" title="界面服务运行中"></span>
+    <a class="new-version-link" href="/" aria-label="进入新版" title="进入新版">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 8V6a1 1 0 0 1 1-1h8a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1h-8a1 1 0 0 1-1-1v-2M4 12h10m-3-3 3 3-3 3"/></svg>
+      <span>进入新版</span>
+    </a>
   </div>
 </header>
 
@@ -39,7 +43,7 @@
 
   <div class="login-tip" id="loginTip">
     <svg viewBox="0 0 24 24"><path d="M12 3 4 6.5v5.6c0 4.3 3.4 7.3 8 8.4 4.6-1.1 8-4.1 8-8.4V6.5z"/><path d="M12 8.5v3.2"/><path d="M12 14.8v.01"/></svg>
-    <div class="tip-body">你现在<b>没有登录哔哩哔哩</b>，最高只能解析到 480P。登录后可下载 1080P、4K 等高画质，登录状态会保存。</div>
+    <div class="tip-body">你现在<b>没有登录哔哩哔哩</b>，可选画质可能有限。登录后可用画质取决于视频和账号权限。</div>
     <button id="tipLoginBtn">立即登录</button>
   </div>
 
@@ -157,7 +161,7 @@
 <div class="modal-backdrop" id="loginModal">
   <div class="modal" role="dialog" aria-labelledby="loginTitle">
     <h2 id="loginTitle">登录哔哩哔哩</h2>
-    <p class="modal-desc" id="loginDesc">用手机上的哔哩哔哩 App 扫码登录。登录后可下载 1080P、4K 等高画质，登录状态会一直保存。</p>
+    <p class="modal-desc" id="loginDesc">用哔哩哔哩 App 扫描 TV 二维码，并在手机上确认登录。</p>
     <div class="qr-wrap" id="qrWrap">
       <div class="qr-loading" id="qrLoading">
         <div class="spinner"></div>
@@ -218,13 +222,13 @@
   $("#urls").addEventListener("input", updateDetect);
 
   // ---------- 登录 ----------
-  function showLoggedState(loggedIn) {
+  function showLoggedState(loggedIn, login) {
     $("#qrWrap").style.display = loggedIn ? "none" : "";
     $("#loginDesc").style.display = loggedIn ? "none" : "";
     $("#modalActions").style.display = loggedIn ? "none" : "flex";
     $("#modalActionsLogged").style.display = loggedIn ? "flex" : "none";
     if (loggedIn) {
-      $("#loginStatus").textContent = "当前已登录，可以下载高画质视频。";
+      $("#loginStatus").textContent = login?.credentialMode === "tv" ? "TV 已登录。普通 B 站下载默认使用 TV 接口。" : "当前已登录。";
       $("#loginStatus").className = "login-status ok";
     }
   }
@@ -241,7 +245,7 @@
     $("#qrLoading").style.display = "flex";
     $("#loginStatus").textContent = "";
     $("#loginStatus").className = "login-status";
-    VD.api("/api/login/start", {}).then((r) => {
+    VD.api("/api/login/start", { mode: "tv" }).then((r) => {
       if (!r.ok) VD.toast(r.message || "启动登录失败", "err");
     }).catch(() => VD.toast("启动登录失败", "err"));
   }
@@ -254,7 +258,7 @@
 
   function refreshQr() {
     ui.lastQrTs = 0;
-    VD.api("/api/login/start", {}).then((r) => {
+    VD.api("/api/login/start", { mode: "tv" }).then((r) => {
       if (!r.ok) VD.toast(r.message || "启动登录失败", "err");
     }).catch(() => {});
   }
@@ -297,10 +301,7 @@
     if (!ui.opened) return;
 
     if (loggedIn) {
-      showLoggedState(true);
-      if (login && login.message === "登录成功") {
-        VD.toast("登录成功，可以下载高画质了", "ok");
-      }
+      showLoggedState(true, login);
       return;
     }
     showLoggedState(false);
